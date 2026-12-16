@@ -81,6 +81,20 @@ make clean                                      # Remove halo/build
    - `adb shell logcat -d -t 30 AndroidRuntime:E *:S` shows zero crashes.
    - `make screenshot` confirms the home screen renders cleanly with no visual regressions.
 
-## Using parallel agent fleets
+## Parallel agent fleets (default execution strategy)
 
-When making multi-file UI or feature changes, prefer fanning out non-overlapping file edits to lightweight parallel agents (`flash` / `flash_lite`) against an explicit package-private API contract, then running build/review checks in parallel before serializing live ADB commands against the single television.
+Default to **fleets of smaller, cheaper agents running in parallel** (`run_workflow` / parallel subagents) to save tokens and finish faster, with the main agent acting as architect, contract owner, and final integrator:
+
+1. **Wave 0 — Exploration fleet (`flash_lite`, parallel, read-only):**
+   - Fan out 2–4 read-only research agents over independent areas (e.g., rendering/glass, input/actions, manifest/build, tests) instead of reading large files sequentially in the main context.
+2. **Wave 1 — Implementation fleet (`flash`, parallel, strictly disjoint files):**
+   - Define a crisp package-private API contract upfront so every worker compiles cleanly together on the first pass.
+   - Assign **disjoint file ownership** per worker (never let two concurrent workers edit the same file) and run all workers concurrently.
+3. **Wave 2 — Build & independent review fleet (`flash_lite` / `flash`, parallel):**
+   - Run `make build` and `bash -n` checks alongside 2–3 independent review agents checking:
+     - Android 9 / SDK 28 compatibility, zero `onDraw` allocations, and memory/decoder cleanup.
+     - D-pad focus navigation, clipping, animations, and Fire OS 7 runtime safety.
+     - Privacy & hard-rule audit (`git status` / `git diff` free of IPs, MACs, serials, keystores, and media).
+   - Main agent fixes any review findings and rebuilds before touching the TV.
+4. **Wave 3 — Live TV deployment (strictly serialized):**
+   - Live ADB steps (`make deploy`, `make screenshot`, `logcat` checks, wallpaper pushes) MUST run sequentially against the single television — never parallelize ADB writes or reboots.
