@@ -29,6 +29,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -50,6 +51,8 @@ public class HomeActivity extends Activity
     private FrameLayout root, content;
     /** Sharp-ish wallpaper underneath; the frosted, dimmed copy on top fades in over the grid. */
     private ImageView bgSharp, bgFrost;
+    private VideoBackdrop videoBg;
+    private File activeVideo;
     /** Now-playing artwork backdrop, between the wallpaper and the frost. */
     private ImageView bgArt;
     private Bitmap wallpaperDock;
@@ -161,11 +164,13 @@ public class HomeActivity extends Activity
         updateClock();
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
         if (dirty) reload();
+        syncVideo();
     }
 
     @Override
     protected void onPause() {
         inFront = false;
+        if (videoBg != null) videoBg.pause();
         super.onPause();
     }
 
@@ -198,6 +203,9 @@ public class HomeActivity extends Activity
         root.setClipChildren(false);
 
         bgSharp = backdrop();
+        videoBg = new VideoBackdrop(this);
+        videoBg.setVisibility(View.GONE);
+        root.addView(videoBg, match());
         bgArt = backdrop();
         bgArt.setAlpha(0f);
         bgFrost = backdrop();
@@ -418,7 +426,7 @@ public class HomeActivity extends Activity
 
     private void applyWallpaper(String name) {
         Bitmap[] set = buildWallpaper(name);
-        showWallpaper(set, false);
+        showWallpaper(set, Scenery.videoFile(this, name), false);
     }
 
     /**
@@ -437,7 +445,8 @@ public class HomeActivity extends Activity
         return new Bitmap[] {home, soft, dock};
     }
 
-    private void showWallpaper(Bitmap[] set, boolean crossfade) {
+    private void showWallpaper(Bitmap[] set, File video, boolean crossfade) {
+        activeVideo = video;
         Bitmap old = wallpaper;
         wallpaper = set[0];
         wallpaperSoft = set[1];
@@ -457,18 +466,31 @@ public class HomeActivity extends Activity
             setGlass(wallpaperDock);
             bgFrost.setImageBitmap(wallpaperSoft);
         }
+        syncVideo();
+    }
+
+    private void syncVideo() {
+        if (videoBg == null) return;
+        if (inFront && activeVideo != null && activeVideo.isFile() && artKey == null) {
+            videoBg.setVisibility(View.VISIBLE);
+            videoBg.play(activeVideo);
+        } else {
+            videoBg.pause();
+            if (activeVideo == null || artKey != null) videoBg.setVisibility(View.GONE);
+        }
     }
 
     /** Builds off the main thread, then crossfades in. */
     private void applyWallpaperAsync(String name) {
         worker.execute(() -> {
             Bitmap[] set = buildWallpaper(name);
-            ui.post(() -> showWallpaper(set, true));
+            File video = Scenery.videoFile(this, name);
+            ui.post(() -> showWallpaper(set, video, true));
         });
     }
 
     private boolean clearStyle() {
-        return prefs.getBoolean("wallpaper_clear", false);
+        return prefs.getBoolean("wallpaper_clear", true);
     }
 
     // ---- wallpaper rotation ----------------------------------------------------------------
@@ -660,6 +682,7 @@ public class HomeActivity extends Activity
         String key = art == null ? null : artKey(art);
         if (key == null ? artKey == null : key.equals(artKey)) return;
         artKey = key;
+        syncVideo();
         if (art == null) {
             bgSharp.setVisibility(View.VISIBLE);
             bgArt.animate().cancel();
@@ -1011,9 +1034,9 @@ public class HomeActivity extends Activity
         }
     }
 
-    /** "Photo: Big Sur Horizon.jpg" reads as "Big Sur Horizon". */
+    /** "Photo: Big Sur Horizon.jpg" or "Video: Coast.mp4" reads as "Big Sur Horizon" / "Coast". */
     private String prettyWallpaper() {
-        return prefs.getString("wallpaper", "Coast").replaceFirst("^Photo: ", "").replaceFirst("\\.[^.]+$", "");
+        return prefs.getString("wallpaper", "Coast").replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
     }
 
     /** Now playing: track, transport and volume, laid out as even tile rows. */
