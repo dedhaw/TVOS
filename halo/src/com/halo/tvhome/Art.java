@@ -150,12 +150,13 @@ final class Art {
     /** Frost for the dock glass, scaled and saturated per the Liquid Glass clarity step. */
     static Bitmap dockBlur(Bitmap src, int clarity) {
         int step = Math.max(1, Math.min(5, clarity));
-        int w = new int[] {128, 160, 224, 320, 480}[step - 1];
-        int h = new int[] {72, 90, 126, 180, 270}[step - 1];
-        int passes = new int[] {4, 3, 2, 2, 1}[step - 1];
+        int w = new int[] {224, 288, 360, 480, 640}[step - 1];
+        int h = new int[] {126, 162, 202, 270, 360}[step - 1];
+        int radius = new int[] {4, 3, 3, 2, 2}[step - 1];
+        int passes = new int[] {3, 3, 2, 2, 1}[step - 1];
         Bitmap s = Bitmap.createScaledBitmap(src, w, h, true);
         if (s == src || !s.isMutable()) s = s.copy(Bitmap.Config.ARGB_8888, true);
-        blurInPlace(s, 3, passes);
+        blurInPlace(s, radius, passes);
         Bitmap out = saturateAndLift(s, GlassConfig.saturation(step), GlassConfig.brightness(step));
         if (out != s && out != null) s.recycle();
         return out != null ? out : s;
@@ -181,98 +182,79 @@ final class Art {
     }
 
     /**
-     * Optical rim lens refraction around the dock's rounded corners: pixels in the rim band
-     * sample inward along the outward surface normal with quadratic lens curvature, bending
-     * the backdrop realistically around the glass edge. Baked once off the main thread.
+     * Optical rim lens refraction around the dock's rounded corners via {@link LiquidGlass}.
+     * Baked once off the main thread.
      */
     static Bitmap refractDock(Bitmap backdropScreen, int left, int top, int width, int height,
                               float radiusPx, int clarity) {
-        if (backdropScreen == null || width <= 0 || height <= 0) return null;
-        Bitmap region = Bitmap.createBitmap(backdropScreen, left, top, width, height);
-        int w = Math.max(2, width / 2), h = Math.max(2, height / 2);
-        Bitmap half = Bitmap.createScaledBitmap(region, w, h, true);
-        if (region != half) region.recycle();
-        int[] px = new int[w * h];
-        half.getPixels(px, 0, w, 0, 0, w, h);
-        int[] out = new int[w * h];
-        float rad = radiusPx / 2f;
-        float band = Ui.dp(22) / 2f;
-        float lensScale = Ui.dp(14) / 2f;
-        int step = Math.max(1, Math.min(5, clarity));
-        float kScale = 0.6f + 0.4f * (step / 5f);
-        float hw = w / 2f - 0.5f, hh = h / 2f - 0.5f;
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                out[y * w + x] = px[y * w + x];
-                float pxr = x - hw, pyr = y - hh;
-                float d = sdRoundRect(pxr, pyr, hw, hh, rad);
-                if (Math.abs(d) < band) {
-                    float dx = sdRoundRect(pxr + 1f, pyr, hw, hh, rad) - d;
-                    float dy = sdRoundRect(pxr, pyr + 1f, hw, hh, rad) - d;
-                    float len = (float) Math.sqrt(dx * dx + dy * dy);
-                    if (len > 0.001f) {
-                        float nx = dx / len, ny = dy / len;
-                        float t = (1f - Math.abs(d) / band) * kScale;
-                        float lens = lensScale * t * t;
-                        int ix = (int) (x - nx * lens);
-                        int iy = (int) (y - ny * lens);
-                        if (ix >= 0 && ix < w && iy >= 0 && iy < h) {
-                            out[y * w + x] = px[iy * w + ix];
-                        }
-                    }
-                }
-            }
-        }
-        half.setPixels(out, 0, w, 0, 0, w, h);
-        return half;
-    }
-
-    private static float sdRoundRect(float px, float py, float hw, float hh, float r) {
-        float qx = Math.abs(px) - (hw - r);
-        float qy = Math.abs(py) - (hh - r);
-        float ax = Math.max(qx, 0f), ay = Math.max(qy, 0f);
-        return (float) (Math.sqrt(ax * ax + ay * ay) + Math.min(Math.max(qx, qy), 0f) - r);
+        return LiquidGlass.bakeSurface(backdropScreen, backdropScreen, left, top, width, height,
+                radiusPx, clarity, false, GlassConfig.dispersion());
     }
 
     /**
-     * Clear/monochrome frosted glass tile: grayscale + luminance boost + translucent dark glass
-     * wash + diagonal specular sheen + beveled rim, baked once per app icon.
+     * Clear/monochrome frosted glass tile: grayscale + bright luminance lift + cool-crystal wash +
+     * curved upper meniscus sheen + bottom refractive caustic + directional Fresnel prism rim.
      */
     static Bitmap glassTile(Bitmap src, float radius) {
-        if (src == null) return null;
-        Bitmap out = src.copy(Bitmap.Config.ARGB_8888, true);
+        if (src == null || src.isRecycled()) return null;
+        int w = src.getWidth(), h = src.getHeight();
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         ColorMatrix cm = new ColorMatrix();
         cm.setSaturation(0f);
         cm.postConcat(new ColorMatrix(new float[] {
-                1.12f, 0, 0, 0, 0,
-                0, 1.12f, 0, 0, 0,
-                0, 0, 1.12f, 0, 0,
-                0, 0, 0, 1, 0}));
+                1.22f, 0, 0, 0, 14f,
+                0, 1.22f, 0, 0, 14f,
+                0, 0, 1.22f, 0, 14f,
+                0, 0, 0, 1f, 0}));
         Canvas c = new Canvas(out);
-        Paint p = new Paint();
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         p.setColorFilter(new ColorMatrixColorFilter(cm));
         c.drawBitmap(src, 0, 0, p);
-        // Translucent dark glass wash
+
+        // Lighter cool-crystal wash clipped to the rounded tile silhouette
+        PorterDuffXfermode atop = new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP);
         p.setColorFilter(null);
-        p.setAlpha(110);
-        p.setColor(0xFF16161E);
-        c.drawRoundRect(0, 0, out.getWidth(), out.getHeight(), radius, radius, p);
-        // Diagonal specular sheen (top-left catchlight)
-        p.setAlpha(255);
-        p.setColor(0xFFFFFFFF);
-        p.setShader(new LinearGradient(0, 0, out.getWidth() * 0.55f, out.getHeight(),
-                new int[] {0x59FFFFFF, 0x0AFFFFFF, 0x00000000}, new float[] {0f, 0.45f, 1f},
-                Shader.TileMode.CLAMP));
-        c.drawRoundRect(0, 0, out.getWidth(), out.getHeight(), radius, radius, p);
-        // Beveled rim
-        p.setShader(new LinearGradient(0, 0, out.getWidth() * 0.45f, out.getHeight(),
-                new int[] {0xBFFFFFFF, 0x2EFFFFFF, 0x59FFFFFF}, new float[] {0f, 0.55f, 1f},
-                Shader.TileMode.CLAMP));
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1, Ui.dp(1f)));
-        c.drawRoundRect(p.getStrokeWidth() / 2f, p.getStrokeWidth() / 2f,
-                out.getWidth() - p.getStrokeWidth() / 2f, out.getHeight() - p.getStrokeWidth() / 2f,
-                radius, radius, p);
+        p.setXfermode(atop);
+        p.setColor(0x38202838);
+        c.drawRoundRect(0, 0, w, h, radius, radius, p);
+
+        // Curved upper meniscus specular reflection path
+        Path meniscus = new Path();
+        meniscus.moveTo(0, 0);
+        meniscus.lineTo(w, 0);
+        meniscus.lineTo(w, h * 0.36f);
+        meniscus.quadTo(w * 0.5f, h * 0.50f, 0, h * 0.34f);
+        meniscus.close();
+        p.setShader(new LinearGradient(0, 0, w * 0.35f, h * 0.46f,
+                new int[] {0x66FFFFFF, 0x24E8F8FF, 0x00FFFFFF},
+                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(meniscus, p);
+
+        // Subtle bottom refractive caustic arc
+        Path caustic = new Path();
+        caustic.moveTo(0, h);
+        caustic.lineTo(w, h);
+        caustic.lineTo(w, h * 0.78f);
+        caustic.quadTo(w * 0.5f, h * 0.68f, 0, h * 0.82f);
+        caustic.close();
+        p.setShader(new LinearGradient(w * 0.35f, h * 0.72f, w, h,
+                new int[] {0x00FFFFFF, 0x1EFFECD8, 0x42FFFFFF},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(caustic, p);
+
+        // Crisp directional Fresnel rim with subtle cyan/white specular accent
+        Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        rim.setStyle(Paint.Style.STROKE);
+        float sw = Math.max(1.25f, Ui.dp(1.2f));
+        rim.setStrokeWidth(sw);
+        rim.setXfermode(atop);
+        float halfSw = sw * 0.5f;
+        RectF inner = new RectF(halfSw, halfSw, w - halfSw, h - halfSw);
+        float ir = Math.max(0f, radius - halfSw);
+        rim.setShader(new LinearGradient(0, 0, w * 0.55f, h,
+                new int[] {0xEAFFFFFF, 0xB8C4F0FF, 0x38FFFFFF, 0x8CFFF2E0},
+                new float[] {0f, 0.25f, 0.58f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(inner, ir, ir, rim);
         return out;
     }
 
@@ -408,6 +390,25 @@ final class Art {
         if (s == src || !s.isMutable()) s = s.copy(Bitmap.Config.ARGB_8888, true);
         blurInPlace(s, 2, 2);
         return s;
+    }
+
+    /** Box-blurs {@code b} in place and applies Liquid Glass vibrant saturation and luminance lift. */
+    static Bitmap vibrantBlur(Bitmap b, int radius, int passes) {
+        if (b == null || b.isRecycled()) return b;
+        blurInPlace(b, radius, passes);
+        int cl = GlassConfig.clarity();
+        Bitmap lifted = saturateAndLift(b, GlassConfig.saturation(cl) * 0.85f, GlassConfig.brightness(cl));
+        if (lifted != null && lifted != b) {
+            if (b.isMutable()) {
+                Paint copy = new Paint();
+                copy.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
+                new Canvas(b).drawBitmap(lifted, 0, 0, copy);
+                lifted.recycle();
+            } else {
+                return lifted;
+            }
+        }
+        return b;
     }
 
     static void blurInPlace(Bitmap b, int radius, int passes) {

@@ -94,6 +94,7 @@ final class HomeSettings extends FrameLayout {
     private boolean inlineMode = false;
     private Runnable statusReset;
     private View focusReturn;
+    private Bitmap lastBehind;
 
     HomeSettings(Context c, Host host, AppRepo repo, SoundFx fx, SharedPreferences prefs) {
         super(c);
@@ -105,7 +106,7 @@ final class HomeSettings extends FrameLayout {
         setClipChildren(false);
 
         backdrop = new FrameLayout(c);
-        backdrop.setBackgroundColor(0xF50A080C);
+        backdrop.setBackgroundColor(0xE80A0C14);
         backdrop.setElevation(Ui.dp(0));
         addView(backdrop, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -198,7 +199,7 @@ final class HomeSettings extends FrameLayout {
         footer.setGravity(Gravity.CENTER);
         footer.setSingleLine(true);
         footer.setIncludeFontPadding(false);
-        footer.setBackgroundColor(0xE60A080C);
+        footer.setBackgroundColor(0x4D0A0C16);
         footer.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(10));
         backdrop.addView(footer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
 
@@ -209,13 +210,21 @@ final class HomeSettings extends FrameLayout {
         return getVisibility() == VISIBLE;
     }
 
+    private void applyBackdropGlass() {
+        int cl = GlassConfig.clarity();
+        if (lastBehind != null && !GlassConfig.lighterMode()) {
+            backdrop.setBackground(new FrostDrawable(backdrop, lastBehind, 0,
+                    GlassConfig.settingsBackdropTop(cl), GlassConfig.settingsBackdropBottom(cl),
+                    0, 0, 0, false));
+        } else {
+            backdrop.setBackgroundColor(0xE80A0C14);
+        }
+    }
+
     /** Opens the overlay. @param behind a blurred snapshot of the home screen (or null). */
     void open(Bitmap behind) {
-        if (behind != null && !GlassConfig.lighterMode()) {
-            backdrop.setBackground(new FrostDrawable(backdrop, behind, 0, 0xE60A080C, 0xE60A080C, 0x33FFFFFF));
-        } else {
-            backdrop.setBackgroundColor(0xF50A080C);
-        }
+        this.lastBehind = behind;
+        applyBackdropGlass();
         reordering = false;
         reorderIndex = -1;
         inlineMode = false;
@@ -235,6 +244,8 @@ final class HomeSettings extends FrameLayout {
     void close() {
         if (!isOpen()) return;
         setVisibility(GONE);
+        lastBehind = null;
+        backdrop.setBackground(null);
         reordering = false;
         reorderIndex = -1;
         inlineMode = false;
@@ -259,6 +270,8 @@ final class HomeSettings extends FrameLayout {
     }
 
     private void rebuildPane() {
+        View cur = findFocus();
+        int prevRowIdx = cur != null ? paneRows.indexOf(cur) : -1;
         paneCards.removeAllViews();
         paneRows.clear();
         switch (category) {
@@ -269,7 +282,14 @@ final class HomeSettings extends FrameLayout {
             case CAT_SYSTEM: buildSystem(); break;
         }
         paneTitle.requestLayout();
-        scroller.post(() -> scroller.fullScroll(View.FOCUS_UP));
+        if (prevRowIdx >= 0 && !paneRows.isEmpty()) {
+            final int restoreIdx = Math.min(prevRowIdx, paneRows.size() - 1);
+            scroller.post(() -> {
+                if (restoreIdx < paneRows.size()) paneRows.get(restoreIdx).requestFocus();
+            });
+        } else {
+            scroller.post(() -> scroller.fullScroll(View.FOCUS_UP));
+        }
     }
 
     // ---- Look & Glass -------------------------------------------------------------------
@@ -281,11 +301,22 @@ final class HomeSettings extends FrameLayout {
                 GlassConfig.refract(), () -> {
                     GlassConfig.setRefract(!GlassConfig.refract());
                     host.onGlassChanged();
+                    applyBackdropGlass();
+                    rebuildPane();
                     status("Refraction " + (GlassConfig.refract() ? "on" : "off"));
+                });
+        toggleRow("Prismatic dispersion", "Chromatic optical light split at curved glass edges",
+                GlassConfig.dispersion(), () -> {
+                    GlassConfig.setDispersion(!GlassConfig.dispersion());
+                    host.onGlassChanged();
+                    applyBackdropGlass();
+                    rebuildPane();
+                    status("Dispersion " + (GlassConfig.dispersion() ? "on" : "off"));
                 });
         toggleRow("Glass app icons", "Monochrome frosted icons", GlassConfig.glassIcons(), () -> {
             GlassConfig.setGlassIcons(!GlassConfig.glassIcons());
             host.onGlassChanged();
+            rebuildPane();
             status("Glass icons " + (GlassConfig.glassIcons() ? "on" : "off"));
         });
         if (GlassConfig.glassIcons()) {
@@ -293,6 +324,7 @@ final class HomeSettings extends FrameLayout {
                     GlassConfig.glassIconsStayGlass(), () -> {
                         GlassConfig.setGlassIconsStayGlass(!GlassConfig.glassIconsStayGlass());
                         host.onGlassChanged();
+                        rebuildPane();
                         status("Focused glass " + (GlassConfig.glassIconsStayGlass() ? "on" : "off"));
                     });
         }
@@ -344,6 +376,7 @@ final class HomeSettings extends FrameLayout {
             int next = step >= 5 ? 1 : step + 1;
             GlassConfig.setClarity(next);
             host.onGlassChanged();
+            applyBackdropGlass();
             rebuildPane();
             status("Clarity: " + GlassConfig.clarityLabel(next));
         });
@@ -695,6 +728,7 @@ final class HomeSettings extends FrameLayout {
                 GlassConfig.lighterMode(), () -> {
                     GlassConfig.setLighterMode(!GlassConfig.lighterMode());
                     host.onGlassChanged();
+                    applyBackdropGlass();
                     rebuildPane();
                     status("Lighter mode " + (GlassConfig.lighterMode() ? "on" : "off"));
                 });

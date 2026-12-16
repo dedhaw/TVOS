@@ -56,6 +56,11 @@ public class HomeActivity extends Activity
     /** Now-playing artwork backdrop, between the wallpaper and the frost. */
     private ImageView bgArt;
     private Bitmap wallpaperDock;
+    private int lastDockL, lastDockT, lastDockW, lastDockH;
+    private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
+    private boolean barExpanded;
+    private final java.util.concurrent.atomic.AtomicInteger glassGen =
+            new java.util.concurrent.atomic.AtomicInteger();
     private String artKey;
     private final java.util.concurrent.ExecutorService worker =
             java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -235,8 +240,20 @@ public class HomeActivity extends Activity
         grid = new GridPanel(this);
         content.addView(grid, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        grid.dock.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            int w = right - left, h = bottom - top;
+            if (w > 0 && h > 0 && (left != lastDockL || top != lastDockT || w != lastDockW || h != lastDockH)) {
+                rebuildGlass();
+            }
+        });
 
         controlBar = new ControlBar(this, this);
+        controlBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            int w = right - left, h = bottom - top;
+            if (w > 0 && h > 0 && isBarAtRest() && (w != lastBarW || h != lastBarH)) {
+                rebuildGlass();
+            }
+        });
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
@@ -278,6 +295,12 @@ public class HomeActivity extends Activity
         wlp.topMargin = Ui.dp(28);
         wlp.leftMargin = Ui.dp(28);
         root.addView(weather, wlp);
+        weather.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            int w = right - left, h = bottom - top;
+            if (w > 0 && h > 0 && (w != lastWeatherW || h != lastWeatherH)) {
+                rebuildGlass();
+            }
+        });
         showWeather(Weather.cached(this));
 
         moveHint = new TextView(this);
@@ -348,6 +371,7 @@ public class HomeActivity extends Activity
             if (inBar) {
                 refreshCapsule();
             }
+            barExpanded = inBar;
             controlBar.setExpanded(inBar);
             if (newV instanceof AppTile) onTileFocused((AppTile) newV);
             else if (newV != null && (isInside(newV, nowPlaying) || isInside(newV, controlBar))) setRow(0);
@@ -372,11 +396,21 @@ public class HomeActivity extends Activity
                 ViewGroup.LayoutParams.MATCH_PARENT);
     }
 
+    private boolean isBarAtRest() {
+        if (barExpanded || dropdown.isOpen()) return false;
+        View icons = (View) controlBar.buttons[ControlBar.HOME].getParent();
+        return icons != null && icons.getLayoutParams().width == 0 && icons.getWidth() == 0;
+    }
+
     /**
      * One glass for the dock and both top pills: the same frosted backdrop, tint and sheen,
-     * with no outline on the pills.
+     * with baked crystal pill lenses when available.
      */
     private void setGlass(Bitmap frost) {
+        setGlass(frost, null, null);
+    }
+
+    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap barLens) {
         grid.dock.setFrost(frost);
         // The top pills are Apple's *clear* glass: the backdrop shows through almost unchanged
         // (a whisper of darkening), with a bright rim catching the light.
@@ -389,10 +423,14 @@ public class HomeActivity extends Activity
         int cl = GlassConfig.clarity();
         int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
         int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
-        weather.setBackground(new FrostDrawable(weather, sharp, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true));
-        controlBar.setBackground(new FrostDrawable(controlBar, sharp, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true));
+        FrostDrawable wfd = new FrostDrawable(weather, sharp, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
+        wfd.setRefracted(weatherLens);
+        weather.setBackground(wfd);
+        FrostDrawable bfd = new FrostDrawable(controlBar, sharp, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
+        bfd.setRefracted(barLens);
+        controlBar.setBackground(bfd);
         controlBar.getBackground().setAlpha(bgAlpha);
     }
 
@@ -403,24 +441,81 @@ public class HomeActivity extends Activity
                 ? ((android.graphics.drawable.BitmapDrawable) bgArt.getDrawable()).getBitmap() : null;
         final Bitmap srcFinal = art != null ? art : src;
         if (srcFinal == null) return;
-        int[] loc = new int[2];
-        grid.dock.getLocationOnScreen(loc);
-        final int w = grid.dock.getWidth(), h = grid.dock.getHeight();
-        final int left = loc[0], top = loc[1];
+
+        final int gen = glassGen.incrementAndGet();
+        final int dockLeft = grid.dock.getLeft(), dockTop = grid.dock.getTop();
+        final int dockW = grid.dock.getWidth(), dockH = grid.dock.getHeight();
+        if (dockW > 0 && dockH > 0) {
+            lastDockL = dockLeft;
+            lastDockT = dockTop;
+            lastDockW = dockW;
+            lastDockH = dockH;
+        }
+        final int weatherLeft = weather.getLeft(), weatherTop = weather.getTop();
+        final int weatherW = weather.getWidth(), weatherH = weather.getHeight();
+        if (weatherW > 0 && weatherH > 0) {
+            lastWeatherW = weatherW;
+            lastWeatherH = weatherH;
+        }
+        final boolean barRest = isBarAtRest();
+        final int barLeft = controlBar.getLeft(), barTop = controlBar.getTop();
+        final int barW = barRest ? controlBar.getWidth() : 0;
+        final int barH = barRest ? controlBar.getHeight() : 0;
+        if (barW > 0 && barH > 0) {
+            lastBarW = barW;
+            lastBarH = barH;
+        } else if (!barRest) {
+            lastBarW = 0;
+            lastBarH = 0;
+        }
+
+        final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         worker.execute(() -> {
+            if (gen != glassGen.get() || srcFinal.isRecycled()) return;
             final int cl = GlassConfig.clarity();
-            Bitmap dock = Art.toScreen(Art.dockBlur(srcFinal, cl), getResources().getDisplayMetrics());
+            final boolean disp = GlassConfig.dispersion();
+            final boolean doRefract = GlassConfig.refract() && !GlassConfig.lighterMode();
+            Bitmap dock = Art.toScreen(Art.dockBlur(srcFinal, cl), dm);
             Bitmap refracted = null;
-            if (GlassConfig.refract() && !GlassConfig.lighterMode() && w > 0 && h > 0) {
-                try {
-                    refracted = Art.refractDock(srcFinal, left, top, w, h, Ui.dp(GridPanel.DOCK_RADIUS), cl);
-                } catch (Exception ignored) {
+            Bitmap wLens = null;
+            Bitmap bLens = null;
+            if (doRefract) {
+                if (dockW > 0 && dockH > 0) {
+                    try {
+                        refracted = LiquidGlass.bakeSurface(srcFinal, dock, dockLeft, dockTop,
+                                dockW, dockH, Ui.dp(GridPanel.DOCK_RADIUS), cl, false, disp);
+                    } catch (Exception ignored) {
+                    }
+                }
+                float pillR = Ui.dp(ControlBar.HEIGHT / 2f);
+                if (weatherW > 0 && weatherH > 0) {
+                    try {
+                        wLens = LiquidGlass.bakeSurface(srcFinal, dock, weatherLeft, weatherTop,
+                                weatherW, weatherH, pillR, cl, true, disp);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (barW > 0 && barH > 0) {
+                    try {
+                        bLens = LiquidGlass.bakeSurface(srcFinal, dock, barLeft, barTop,
+                                barW, barH, pillR, cl, true, disp);
+                    } catch (Exception ignored) {
+                    }
                 }
             }
             final Bitmap refractedFinal = refracted;
+            final Bitmap wLensFinal = wLens;
+            final Bitmap bLensFinal = bLens;
             ui.post(() -> {
+                if (gen != glassGen.get()) {
+                    if (dock != null && dock != srcFinal && !dock.isRecycled()) dock.recycle();
+                    if (refractedFinal != null && !refractedFinal.isRecycled()) refractedFinal.recycle();
+                    if (wLensFinal != null && !wLensFinal.isRecycled()) wLensFinal.recycle();
+                    if (bLensFinal != null && !bLensFinal.isRecycled()) bLensFinal.recycle();
+                    return;
+                }
                 wallpaperDock = dock;
-                setGlass(dock);
+                setGlass(dock, wLensFinal, bLensFinal);
                 grid.dock.setRefracted(refractedFinal);
                 grid.dock.refreshGlass();
             });
@@ -933,6 +1028,7 @@ public class HomeActivity extends Activity
                 int i = bar.indexOf(cur) + (dir == View.FOCUS_LEFT ? -1 : 1);
                 if (i < 0) openSidebar(cur);
                 else if (i < bar.size()) {
+                    barExpanded = true;
                     controlBar.setExpanded(true);
                     bar.get(i).requestFocus();
                 }
@@ -1048,16 +1144,54 @@ public class HomeActivity extends Activity
     /** A small blurred picture of the screen as it is now, for frosted panels to sit on. */
     private Bitmap snapshotBlurred() {
         try {
-            int w = root.getWidth() / 6, h = root.getHeight() / 6;
+            int rw = root.getWidth(), rh = root.getHeight();
+            if (rw <= 0 || rh <= 0) return null;
+            int w = Math.max(1, rw / 5), h = Math.max(1, rh / 5);
             Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             android.graphics.Canvas c = new android.graphics.Canvas(b);
-            c.scale(w / (float) root.getWidth(), h / (float) root.getHeight());
-            root.draw(c);
-            if (!GlassConfig.lighterMode()) Art.blurInPlace(b, 4, 3);
+            Bitmap vid = (videoBg != null && videoBg.getVisibility() == View.VISIBLE
+                    && videoBg.getAlpha() > 0.1f && videoBg.isAvailable())
+                    ? videoBg.getBitmap(w, h) : null;
+            if (vid != null) {
+                float va = videoBg.getAlpha();
+                if (va < 0.99f) {
+                    int save = c.save();
+                    c.scale(w / (float) rw, h / (float) rh);
+                    drawLayer(c, bgSharp);
+                    c.restoreToCount(save);
+                    android.graphics.Paint vp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+                    vp.setAlpha(Math.round(va * 255));
+                    c.drawBitmap(vid, 0, 0, vp);
+                } else {
+                    c.drawBitmap(vid, 0, 0, null);
+                }
+                vid.recycle();
+                c.scale(w / (float) rw, h / (float) rh);
+                drawLayer(c, bgArt);
+                drawLayer(c, bgFrost);
+                drawLayer(c, content);
+                drawLayer(c, controlBar);
+                drawLayer(c, weather);
+            } else {
+                c.scale(w / (float) rw, h / (float) rh);
+                root.draw(c);
+            }
+            if (!GlassConfig.lighterMode()) Art.vibrantBlur(b, 3, 3);
             return b;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static void drawLayer(android.graphics.Canvas c, View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        float a = v.getAlpha();
+        if (a <= 0.01f) return;
+        int save = c.save();
+        c.translate(v.getLeft() + v.getTranslationX(), v.getTop() + v.getTranslationY());
+        if (a < 0.99f) c.saveLayerAlpha(0f, 0f, v.getWidth(), v.getHeight(), Math.round(a * 255));
+        v.draw(c);
+        c.restoreToCount(save);
     }
 
     @Override
@@ -1309,7 +1443,7 @@ public class HomeActivity extends Activity
             setMainFocus(true);
             if (back != null && back.getParent() != null) back.requestFocus(); else focusFirst();
         };
-        menu.show(title, sub, items, i -> {
+        menu.show(title, sub, items, snapshotBlurred(), i -> {
             setMainFocus(true);
             pick.accept(i);
             if (!menu.isOpen() && moving == null) restore.run();

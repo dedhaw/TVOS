@@ -3,9 +3,11 @@ package com.halo.tvhome;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -47,6 +49,12 @@ final class AppMenu extends FrameLayout {
         card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET - GAP));
+        card.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(RADIUS));
+            }
+        });
         card.setElevation(Ui.dp(20));
         card.setClipChildren(false);
         addView(card, new LayoutParams(Ui.dp(WIDTH), LayoutParams.WRAP_CONTENT));
@@ -68,9 +76,11 @@ final class AppMenu extends FrameLayout {
         card.removeAllViews();
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
-        card.setBackground(new FrostDrawable(card, snap, Ui.dp(RADIUS),
+        FrostDrawable fd = new FrostDrawable(card, snap, Ui.dp(RADIUS),
                 GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
+        if (snap != null) fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+        card.setBackground(fd);
 
         TextView head = text(11.5f, 600, 0x99FFFFFF);
         head.setText(title);

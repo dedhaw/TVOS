@@ -150,9 +150,11 @@ final class Sidebar extends FrameLayout {
     private Drawable frost(Bitmap behind) {
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
-        return new FrostDrawable(panel, snap, Ui.dp(RADIUS),
+        FrostDrawable fd = new FrostDrawable(panel, snap, Ui.dp(RADIUS),
                 GlassConfig.sidebarWashTop(cl), GlassConfig.sidebarWashBottom(cl),
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
+        if (snap != null) fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+        return fd;
     }
 
     void close() {
