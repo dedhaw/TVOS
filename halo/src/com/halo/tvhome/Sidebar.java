@@ -121,6 +121,7 @@ final class Sidebar extends FrameLayout {
         row(R.drawable.ic_photo, "Art Mode", () -> { close(); Actions.start(c, new android.content.Intent(c, ArtModeActivity.class)); });
         row(R.drawable.ic_wifi, "Network", () -> { close(); Actions.wifi(c); });
         row(R.drawable.ic_bluetooth, "Remotes", () -> { close(); Actions.bluetooth(c); });
+        row(R.drawable.ic_grid, "Apps", () -> { close(); Actions.apps(c); });
         row(R.drawable.ic_tv, "Display & Sound", () -> { close(); Actions.display(c); });
         row(R.drawable.ic_moon, "Screensaver", () -> { close(); Actions.screensaverSettings(c); });
         row(R.drawable.ic_grid, "Home Screen", () -> { close(); host.showHomeScreenSettings(); });

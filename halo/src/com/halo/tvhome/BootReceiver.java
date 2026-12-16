@@ -17,5 +17,9 @@ public final class BootReceiver extends BroadcastReceiver {
             return;
         }
         Filter.watch(context);
+        if (intent != null && (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
+                || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(intent.getAction()))) {
+            Guard.home(context);
+        }
     }
 }

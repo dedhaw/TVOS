@@ -28,6 +28,7 @@ final class ArtFrameView extends FrameLayout {
 
     private final FrameLayout frame;
     private final ImageView picture;
+    private final VideoBackdrop video;
     private final TextView caption;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<File> files = new ArrayList<>();
@@ -37,7 +38,6 @@ final class ArtFrameView extends FrameLayout {
         @Override
         public void run() {
             show(1);
-            handler.postDelayed(this, CHANGE_MS);
         }
     };
 
@@ -59,6 +59,9 @@ final class ArtFrameView extends FrameLayout {
         picture.setScaleType(ImageView.ScaleType.FIT_XY);
         picture.setElevation(Ui.dp(1));
         frame.addView(picture);
+        video = new VideoBackdrop(c);
+        video.setVisibility(View.GONE);
+        frame.addView(video, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         addView(frame, new LayoutParams(0, 0, Gravity.CENTER));
 
         caption = new TextView(c);
@@ -82,11 +85,18 @@ final class ArtFrameView extends FrameLayout {
             return;
         }
         show(1);
-        handler.postDelayed(advance, CHANGE_MS);
     }
 
     void stop() {
         handler.removeCallbacksAndMessages(null);
+        video.pause();
+        frame.animate().cancel();
+        caption.animate().cancel();
+        picture.setImageDrawable(null);
+        if (current != null) {
+            current.recycle();
+            current = null;
+        }
     }
 
     /** Step through the collection: +1 next, -1 previous. */
@@ -95,29 +105,63 @@ final class ArtFrameView extends FrameLayout {
         // Skip anything unreadable rather than getting stuck on it.
         File f = null;
         Bitmap b = null;
-        for (int tries = 0; tries < files.size() && b == null; tries++) {
+        boolean isVid = false;
+        for (int tries = 0; tries < files.size(); tries++) {
             index = ((index + step) % files.size() + files.size()) % files.size();
-            f = files.get(index);
-            b = decode(f);
+            File candidate = files.get(index);
+            if (isVideo(candidate)) {
+                if (candidate.canRead() && candidate.length() > 0) {
+                    f = candidate;
+                    isVid = true;
+                    break;
+                }
+            } else {
+                Bitmap decoded = decode(candidate);
+                if (decoded != null) {
+                    f = candidate;
+                    b = decoded;
+                    break;
+                }
+            }
             if (step == 0) step = 1;
         }
-        if (b == null) return;
-        final Bitmap next = b;
-        frame.animate().cancel();
-        frame.animate().alpha(0f).setStartDelay(0).setDuration(current == null ? 0 : 500).withEndAction(() -> {
-            Bitmap old = current;
-            current = next;
-            picture.setImageBitmap(next);
-            fit(next);
-            if (old != null) old.recycle();
-            frame.animate().alpha(1f).setStartDelay(0).setDuration(900).start();
-        }).start();
+        if (f == null) return;
+        if (isVid) {
+            frame.animate().cancel();
+            picture.setVisibility(View.GONE);
+            picture.setImageDrawable(null);
+            if (current != null) {
+                current.recycle();
+                current = null;
+            }
+            LayoutParams flp = (LayoutParams) frame.getLayoutParams();
+            flp.width = LayoutParams.MATCH_PARENT;
+            flp.height = LayoutParams.MATCH_PARENT;
+            frame.setLayoutParams(flp);
+            video.setVisibility(View.VISIBLE);
+            frame.setAlpha(1f);
+            video.play(f);
+        } else {
+            video.pause();
+            video.setVisibility(View.GONE);
+            picture.setVisibility(View.VISIBLE);
+            final Bitmap next = b;
+            frame.animate().cancel();
+            frame.animate().alpha(0f).setStartDelay(0).setDuration(current == null ? 0 : 500).withEndAction(() -> {
+                Bitmap old = current;
+                current = next;
+                picture.setImageBitmap(next);
+                fit(next);
+                if (old != null) old.recycle();
+                frame.animate().alpha(1f).setStartDelay(0).setDuration(900).start();
+            }).start();
+        }
         caption.setText(captionFor(f));
         caption.animate().cancel();
         caption.animate().alpha(1f).setStartDelay(0).setDuration(800).withEndAction(() ->
                 caption.animate().alpha(0f).setStartDelay(8000).setDuration(1200).start()).start();
         handler.removeCallbacks(advance);
-        handler.postDelayed(advance, CHANGE_MS);
+        if (files.size() > 1) handler.postDelayed(advance, CHANGE_MS);
     }
 
     /** Full screen: the painting fills the whole display, cropped to fit, with no mat or wall. */
@@ -132,10 +176,14 @@ final class ArtFrameView extends FrameLayout {
 
     private static List<File> list(File dir) {
         if (dir == null) return new ArrayList<>();
-        File[] fs = dir.listFiles((d, n) -> n.toLowerCase().matches(".*\\.(jpe?g|png|webp)$"));
+        File[] fs = dir.listFiles((d, n) -> n.matches("(?i).*\\.(jpe?g|png|webp|mp4|mov|mkv|webm)$"));
         if (fs == null) return new ArrayList<>();
         Arrays.sort(fs);
         return new ArrayList<>(Arrays.asList(fs));
+    }
+
+    private static boolean isVideo(File f) {
+        return f != null && f.getName().matches("(?i).*\\.(mp4|mov|mkv|webm)$");
     }
 
     private static Bitmap decode(File f) {

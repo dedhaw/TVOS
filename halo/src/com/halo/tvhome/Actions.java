@@ -9,6 +9,12 @@ import android.widget.Toast;
 
 /** System shortcuts used by the sidebar and Control Center. */
 final class Actions {
+    private static final String SETTINGS_V2 = "com.amazon.tv.settings.v2";
+
+    private static Intent component(String pkg, String cls) {
+        return new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(pkg, cls));
+    }
+
     static boolean start(Context c, Intent... candidates) {
         for (Intent i : candidates) {
             try {
@@ -22,17 +28,38 @@ final class Actions {
     }
 
     static void settings(Context c) {
-        start(c, new Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.LEANBACK_SETTINGS"),
+        start(c, component(SETTINGS_V2, SETTINGS_V2 + ".tv.device.DeviceActivity"),
+                new Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.LEANBACK_SETTINGS"),
                 new Intent(Settings.ACTION_SETTINGS));
     }
     static void inputs(Context c) { Inputs.showPicker(c); }
-    static void wifi(Context c) { start(c, new Intent(Settings.ACTION_WIFI_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
-    static void bluetooth(Context c) { start(c, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
-    static void display(Context c) { start(c, new Intent(Settings.ACTION_DISPLAY_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
+    static void wifi(Context c) {
+        start(c, component(SETTINGS_V2, SETTINGS_V2 + ".tv.network.NetworkActivity"),
+                new Intent(Settings.ACTION_WIFI_SETTINGS),
+                new Intent(Settings.ACTION_SETTINGS));
+    }
+    static void bluetooth(Context c) {
+        start(c, component(SETTINGS_V2, SETTINGS_V2 + ".tv.controllers_bluetooth_devices.ControllersAndBluetoothActivity"),
+                new Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+                component(SETTINGS_V2, SETTINGS_V2 + ".tv.device.DeviceActivity"),
+                new Intent(Settings.ACTION_SETTINGS));
+    }
+    static void display(Context c) {
+        start(c, component("com.amazon.tv.launcher", "com.amazon.tv.launcher.ui.MainSettingsActivity"),
+                new Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                new Intent(Settings.ACTION_SETTINGS));
+    }
     static void sound(Context c) { start(c, new Intent(Settings.ACTION_SOUND_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
-    static void screensaverSettings(Context c) { start(c, new Intent(Settings.ACTION_DREAM_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
+    static void screensaverSettings(Context c) {
+        start(c, new Intent(Settings.ACTION_DREAM_SETTINGS),
+                new Intent(c, ArtModeActivity.class));
+    }
     static void accessibility(Context c) { start(c, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
-    static void apps(Context c) { start(c, new Intent(Settings.ACTION_APPLICATION_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
+    static void apps(Context c) {
+        start(c, component(SETTINGS_V2, SETTINGS_V2 + ".tv.applications.ApplicationsActivity"),
+                new Intent(Settings.ACTION_APPLICATION_SETTINGS),
+                new Intent(Settings.ACTION_SETTINGS));
+    }
 
     /** The TV's own "go to sleep" action (as used by voice commands); screensaver if missing. */
     static void sleep(Context c) {
@@ -40,7 +67,8 @@ final class Actions {
     }
 
     static void screensaverNow(Context c) {
-        start(c, new Intent(Settings.ACTION_DREAM_SETTINGS));
+        start(c, new Intent(c, ArtModeActivity.class),
+                new Intent(Settings.ACTION_DREAM_SETTINGS));
     }
 
     static void search(Context c) {

@@ -1,0 +1,38 @@
+# PersonalDNSFilter additionalHosts.txt for Fire OS 7 (Halo Home)
+# Target path on TV:
+#   /sdcard/Android/data/dnsfilter.android/files/PersonalDNSFilter/additionalHosts.txt
+#
+# Note: api.open-meteo.com (Halo weather) and 3rd-party streaming CDNs are
+# intentionally left unblocked so launcher weather and streaming apps work normally.
+
+# ---------------------------------------------------------------------------
+# Fire OS OTA / firmware updates
+# ---------------------------------------------------------------------------
+softwareupdates.amazon.com
+updates.amazon.com
+amzdigitaldownloads.edgesuite.net
+amzdigital-a.akamaihd.net
+d1s31zyz7dcc2d.cloudfront.net
+
+# ---------------------------------------------------------------------------
+# Amazon telemetry & metrics
+# ---------------------------------------------------------------------------
+device-metrics-us.amazon.com
+device-metrics-us-2.amazon.com
+fls-na.amazon.com
+unagi-na.amazon.com
+ktpx.amazon.com
+arcus-uswest.amazon.com
+aviary.amazon.com
+firs-ta-g7g.amazon.com
+todo-ta-g7g.amazon.com
+mas-ext.amazon.com
+
+# ---------------------------------------------------------------------------
+# Amazon ads
+# ---------------------------------------------------------------------------
+mads.amazon-adsystem.com
+aax-us-east.amazon-adsystem.com
+aax-us-pdx.amazon-adsystem.com
+s.amazon-adsystem.com
+c.amazon-adsystem.com
