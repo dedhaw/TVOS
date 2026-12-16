@@ -10,6 +10,7 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,6 +41,10 @@ final class AppRepo {
             "com.google.android.play.games",
             "com.google.android.videos",
             "com.google.android.tvrecommendations"));
+    private static final Set<String> EXCLUDED = new HashSet<>(Arrays.asList(
+            "com.amazon.tv.launcher",
+            "tv.dumbtv.home"));
+    private static final String APPSTORE = "com.amazon.venezia";
 
     private final Context ctx;
     private final SharedPreferences prefs;
@@ -49,8 +54,8 @@ final class AppRepo {
     AppRepo(Context ctx, SharedPreferences prefs, int artW, int artH) {
         this.ctx = ctx;
         this.prefs = prefs;
-        this.artW = artW;
-        this.artH = artH;
+        this.artW = Math.max(artW, 440);
+        this.artH = Math.max(Math.max(artH, 264), Math.round(this.artW * GridPanel.TILE_H / GridPanel.TILE_W));
     }
 
     /** All launchable apps, in display order, including hidden ones. */
@@ -117,6 +122,17 @@ final class AppRepo {
         return out.isMutable() ? out : out.copy(Bitmap.Config.ARGB_8888, true);
     }
 
+    private static Drawable loadHighResDrawable(PackageManager pm, ApplicationInfo ai, int resId, Drawable fallback) {
+        if (resId == 0 || ai == null) return fallback;
+        try {
+            Drawable d = pm.getResourcesForApplication(ai)
+                    .getDrawableForDensity(resId, DisplayMetrics.DENSITY_XXXHIGH, null);
+            return d != null ? d : fallback;
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
     private static int indexOf(List<AppEntry> list, String pkg) {
         for (int i = 0; i < list.size(); i++) if (list.get(i).pkg.equals(pkg)) return i;
         return -1;
@@ -124,7 +140,7 @@ final class AppRepo {
 
     private void add(PackageManager pm, ResolveInfo ri, Map<String, AppEntry> into, boolean tv) {
         String pkg = ri.activityInfo.packageName;
-        if (pkg.equals(ctx.getPackageName()) || into.containsKey(pkg)) return;
+        if (pkg.equals(ctx.getPackageName()) || EXCLUDED.contains(pkg) || into.containsKey(pkg)) return;
         ComponentName cn = new ComponentName(pkg, ri.activityInfo.name);
         String key = pkg;
         AppEntry cached = cache.get(cn.flattenToShortString());
@@ -137,6 +153,12 @@ final class AppRepo {
                 .addCategory(tv ? Intent.CATEGORY_LEANBACK_LAUNCHER : Intent.CATEGORY_LAUNCHER)
                 .setComponent(cn)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        if (APPSTORE.equals(pkg)) {
+            Intent store = new Intent(Intent.ACTION_MAIN)
+                    .setClassName(APPSTORE, APPSTORE + ".ade.ADEHomeActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            if (store.resolveActivity(pm) != null) i = store;
+        }
         AppEntry e = new AppEntry(key, pkg, label, i);
         try {
             Bitmap custom = customIcon(pkg);
@@ -145,11 +167,19 @@ final class AppRepo {
             } else if (SETTINGS_PKG.equals(pkg)) {
                 e.art = Art.settingsArt(ctx, artW, artH);
             } else {
-                Drawable banner = ri.activityInfo.loadBanner(pm);
-                if (banner == null) banner = ri.activityInfo.applicationInfo.loadBanner(pm);
-                e.art = banner != null
-                        ? Art.fromBanner(banner, artW, artH)
-                        : Art.fromIcon(ri.loadIcon(pm), artW, artH);
+                ApplicationInfo ai = ri.activityInfo.applicationInfo;
+                Drawable banner = loadHighResDrawable(pm, ai, ri.activityInfo.banner, null);
+                if (banner == null && ai != null) banner = loadHighResDrawable(pm, ai, ai.banner, null);
+                if (banner == null) banner = ri.activityInfo.loadBanner(pm);
+                if (banner == null && ai != null) banner = ai.loadBanner(pm);
+                if (banner != null) {
+                    e.art = Art.fromBanner(banner, artW, artH);
+                } else {
+                    Drawable icon = loadHighResDrawable(pm, ai, ri.activityInfo.icon, null);
+                    if (icon == null && ai != null) icon = loadHighResDrawable(pm, ai, ai.icon, null);
+                    if (icon == null) icon = ri.loadIcon(pm);
+                    e.art = Art.fromIcon(icon, artW, artH);
+                }
             }
             e.blur = Art.blur(e.art);
             e.art = Art.round(e.art, Ui.dp(GridPanel.TILE_RADIUS) * artW / (float) Ui.dp(GridPanel.TILE_W));

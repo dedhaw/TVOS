@@ -2,11 +2,17 @@ package com.halo.tvhome;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
@@ -16,29 +22,46 @@ final class Art {
 
     /**
      * Android banners are 16:9 but tvOS icons are 5:3, so the banner is fitted to the width and
-     * the bars above and below are filled with the banner's own edge colours.
+     * the bars above and below are filled smoothly from the banner's own edge colours.
      */
     static Bitmap fromBanner(Drawable banner, int w, int h) {
         int bh = Math.round(w * 9f / 16f);
-        Bitmap probe = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888);
+        Bitmap probe = Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888);
         Canvas pc = new Canvas(probe);
         pc.drawColor(0xFF2C2C2E);
-        banner.setBounds(0, 0, 32, 18);
+        banner.setBounds(0, 0, 64, 36);
         banner.draw(pc);
-        int top = rowAverage(probe, 0), bottom = rowAverage(probe, 17);
+        int top = rowAverage(probe, 0), bottom = rowAverage(probe, 35);
         probe.recycle();
 
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        Paint p = new Paint();
-        p.setColor(top);
-        c.drawRect(0, 0, w, h / 2f, p);
-        p.setColor(bottom);
-        c.drawRect(0, h / 2f, w, h, p);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         int y = (h - bh) / 2;
+        if (y > 1) {
+            p.setShader(new LinearGradient(0, 0, 0, y + 1,
+                    scaleColor(top, 0.84f), top, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, y + 1, p);
+            p.setShader(new LinearGradient(0, y, 0, y + bh,
+                    top, bottom, Shader.TileMode.CLAMP));
+            c.drawRect(0, y, w, y + bh, p);
+            p.setShader(new LinearGradient(0, y + bh - 1, 0, h,
+                    bottom, scaleColor(bottom, 0.72f), Shader.TileMode.CLAMP));
+            c.drawRect(0, y + bh - 1, w, h, p);
+        } else {
+            p.setShader(new LinearGradient(0, 0, 0, h, top, bottom, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+        }
         banner.setBounds(0, y, w, y + bh);
         banner.draw(c);
         return b;
+    }
+
+    private static int scaleColor(int color, float factor) {
+        int r = Math.min(255, Math.round(Color.red(color) * factor));
+        int g = Math.min(255, Math.round(Color.green(color) * factor));
+        int bl = Math.min(255, Math.round(Color.blue(color) * factor));
+        return Color.rgb(r, g, bl);
     }
 
     private static int rowAverage(Bitmap b, int y) {
@@ -56,18 +79,47 @@ final class Art {
         int base = dominantColor(icon);
         float[] hsv = new float[3];
         Color.colorToHSV(base, hsv);
-        hsv[2] = Math.min(hsv[2], 0.62f);
-        int top = Color.HSVToColor(new float[] {hsv[0], hsv[1], Math.min(1f, hsv[2] + 0.18f)});
-        int bottom = Color.HSVToColor(new float[] {hsv[0], Math.min(1f, hsv[1] + 0.1f), hsv[2] * 0.6f});
+        hsv[2] = Math.min(hsv[2], 0.64f);
+        int top = Color.HSVToColor(new float[] {hsv[0], Math.max(0f, hsv[1] * 0.88f), Math.min(1f, hsv[2] + 0.22f)});
+        int mid = Color.HSVToColor(new float[] {hsv[0], hsv[1], hsv[2] * 0.92f});
+        int bottom = Color.HSVToColor(new float[] {hsv[0], Math.min(1f, hsv[1] + 0.12f), hsv[2] * 0.48f});
 
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        Paint p = new Paint();
-        p.setShader(new LinearGradient(0, 0, 0, h, top, bottom, Shader.TileMode.CLAMP));
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        p.setShader(new LinearGradient(0, 0, 0, h,
+                new int[] {top, mid, bottom}, new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
+
+        int glow = Color.HSVToColor(0x44, new float[] {hsv[0], Math.max(0f, hsv[1] * 0.45f), 1f});
+        p.setShader(new RadialGradient(w * 0.5f, h * 0.14f, Math.max(w, h) * 0.72f,
+                glow, glow & 0x00FFFFFF, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+
         int s = Math.round(h * 0.62f);
-        icon.setBounds((w - s) / 2, (h - s) / 2, (w + s) / 2, (h + s) / 2);
-        icon.draw(c);
+        int ix = (w - s) / 2, iy = (h - s) / 2;
+        Bitmap iconBmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        Canvas ic = new Canvas(iconBmp);
+        icon.setBounds(0, 0, s, s);
+        icon.draw(ic);
+
+        // Soft ambient drop shadow + tight contact shadow so the logo floats off the surface
+        Paint blurPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        float blurR = Math.max(2f, h * 0.045f);
+        blurPaint.setMaskFilter(new BlurMaskFilter(blurR, BlurMaskFilter.Blur.NORMAL));
+        int[] offset = new int[2];
+        Bitmap shadow = iconBmp.extractAlpha(blurPaint, offset);
+        Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        sp.setColor(0x4D000000);
+        c.drawBitmap(shadow, ix + offset[0], iy + Math.max(2f, h * 0.032f) + offset[1], sp);
+        shadow.recycle();
+
+        Paint contact = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        contact.setColorFilter(new PorterDuffColorFilter(0x24000000, PorterDuff.Mode.SRC_IN));
+        c.drawBitmap(iconBmp, ix, iy + Math.max(1f, h * 0.012f), contact);
+
+        c.drawBitmap(iconBmp, ix, iy, new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+        iconBmp.recycle();
         return b;
     }
 
@@ -90,7 +142,7 @@ final class Art {
 
     /** Frost for the dock glass: blurred more than the backdrop, less than the scrolled grid. */
     static Bitmap dockBlur(Bitmap src) {
-        Bitmap s = Bitmap.createScaledBitmap(src, 160, 90, true);
+        Bitmap s = Bitmap.createScaledBitmap(src, 192, 108, true);
         if (s == src || !s.isMutable()) s = s.copy(Bitmap.Config.ARGB_8888, true);
         blurInPlace(s, 3, 3);
         return s;
@@ -112,21 +164,21 @@ final class Art {
         return b;
     }
 
-    /** Center-crops and scales to exactly the screen, as opaque RGB_565, recycling the source. */
+    /** Center-crops and scales to exactly the screen, as ARGB_8888, recycling the source. */
     static Bitmap toScreen(Bitmap src, android.util.DisplayMetrics dm) {
         int w = dm.widthPixels, h = dm.heightPixels;
         float s = Math.max(w / (float) src.getWidth(), h / (float) src.getHeight());
-        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         android.graphics.Matrix m = new android.graphics.Matrix();
         m.setScale(s, s);
         m.postTranslate((w - src.getWidth() * s) / 2f, (h - src.getHeight() * s) / 2f);
-        c.drawBitmap(src, m, new Paint(Paint.FILTER_BITMAP_FLAG));
+        c.drawBitmap(src, m, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG));
         src.recycle();
         return out;
     }
 
-    /** Bakes rounded corners into the bitmap so tiles never need a live clip. */
+    /** Bakes rounded corners and tvOS/macOS glass depth into the bitmap so tiles never need a live clip. */
     static Bitmap round(Bitmap src, float radius) {
         Bitmap out = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
@@ -134,7 +186,52 @@ final class Art {
         p.setShader(new android.graphics.BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
         c.drawRoundRect(0, 0, src.getWidth(), src.getHeight(), radius, radius, p);
         src.recycle();
+        sculpt(out, radius);
         return out;
+    }
+
+    /** Adds subtle curved upper glass sheen, bottom grounding shade, and 1.5px specular/bevel rims. */
+    private static void sculpt(Bitmap b, float radius) {
+        int w = b.getWidth(), h = b.getHeight();
+        Canvas c = new Canvas(b);
+        PorterDuffXfermode atop = new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP);
+
+        // Soft upper curved specular glass reflection (~top 42%)
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        p.setXfermode(atop);
+        Path sheen = new Path();
+        sheen.moveTo(0, 0);
+        sheen.lineTo(w, 0);
+        sheen.lineTo(w, h * 0.36f);
+        sheen.quadTo(w * 0.5f, h * 0.46f, 0, h * 0.36f);
+        sheen.close();
+        p.setShader(new LinearGradient(0, 0, 0, h * 0.42f,
+                new int[] {0x22FFFFFF, 0x08FFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(sheen, p);
+
+        // Subtle bottom-edge depth shading (~bottom 22%)
+        p.setShader(new LinearGradient(0, h * 0.78f, 0, h,
+                0x00000000, 0x24000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, h * 0.78f, w, h, p);
+
+        // Crisp 1.5px inner rim highlights & bevels clipped cleanly to the rounded rect
+        Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        rim.setStyle(Paint.Style.STROKE);
+        rim.setStrokeWidth(1.5f);
+        rim.setXfermode(atop);
+        RectF inner = new RectF(0.75f, 0.75f, w - 0.75f, h - 0.75f);
+        float ir = Math.max(0f, radius - 0.75f);
+
+        rim.setShader(new LinearGradient(0, 0, 0, h * 0.45f,
+                new int[] {0x4DFFFFFF, 0x18FFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(inner, ir, ir, rim);
+
+        rim.setShader(new LinearGradient(0, h * 0.65f, 0, h,
+                new int[] {0x00000000, 0x14000000, 0x33000000},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(inner, ir, ir, rim);
     }
 
     static int dominantColor(Drawable d) {

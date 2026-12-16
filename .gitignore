@@ -11,6 +11,8 @@ backup/
 *.key
 .env
 .env.*
+.tv.env
+halo/halo.keystore
 local.properties
 
 # Personal files pushed to / pulled from the TV

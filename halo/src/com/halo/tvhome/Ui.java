@@ -47,10 +47,11 @@ final class Ui {
         if (t != null) return t;
         if (fontFile != null) {
             try {
-                t = new Typeface.Builder(fontFile)
-                        .setFontVariationSettings("'wght' " + weight)
-                        .setWeight(weight)
-                        .build();
+                Typeface.Builder b = new Typeface.Builder(fontFile);
+                try {
+                    b.setFontVariationSettings("'wght' " + weight);
+                } catch (Throwable ignored) {}
+                t = b.setWeight(weight).build();
             } catch (Exception ignored) {
                 t = null;
             }

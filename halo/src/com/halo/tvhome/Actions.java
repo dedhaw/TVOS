@@ -21,7 +21,11 @@ final class Actions {
         return false;
     }
 
-    static void settings(Context c) { start(c, new Intent(Settings.ACTION_SETTINGS)); }
+    static void settings(Context c) {
+        start(c, new Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.LEANBACK_SETTINGS"),
+                new Intent(Settings.ACTION_SETTINGS));
+    }
+    static void inputs(Context c) { Inputs.showPicker(c); }
     static void wifi(Context c) { start(c, new Intent(Settings.ACTION_WIFI_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
     static void bluetooth(Context c) { start(c, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }
     static void display(Context c) { start(c, new Intent(Settings.ACTION_DISPLAY_SETTINGS), new Intent(Settings.ACTION_SETTINGS)); }

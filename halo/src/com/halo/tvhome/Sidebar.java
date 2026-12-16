@@ -117,6 +117,7 @@ final class Sidebar extends FrameLayout {
 
         row(R.drawable.ic_search, "Search", () -> { close(); Actions.search(c); });
         homeRow = row(R.drawable.ic_home, "Home", this::close);
+        row(R.drawable.ic_tv, "TV Inputs", () -> { close(); Actions.inputs(c); });
         row(R.drawable.ic_photo, "Art Mode", () -> { close(); Actions.start(c, new android.content.Intent(c, ArtModeActivity.class)); });
         row(R.drawable.ic_wifi, "Network", () -> { close(); Actions.wifi(c); });
         row(R.drawable.ic_bluetooth, "Remotes", () -> { close(); Actions.bluetooth(c); });

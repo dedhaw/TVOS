@@ -3,9 +3,11 @@ package com.halo.tvhome;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -25,6 +27,7 @@ final class AppTile extends View {
 
     private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint focusEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gloss = new Paint();
     private final Matrix sheenMatrix = new Matrix();
     private final RectF rect = new RectF();
@@ -46,12 +49,13 @@ final class AppTile extends View {
             }
         });
         // Corners are baked into the art (see Art.round), so no per-frame outline clipping;
-        // only the focused tile casts a shadow, which keeps drawing cheap on a TV GPU.
-        setElevation(0);
+        // a subtle resting elevation floats tiles above the glass dock and grid, rising on focus.
+        setElevation(Ui.dp(6));
         setCameraDistance(9000 * Ui.density);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
-        edge.setColor(0x38FFFFFF);
+        focusEdge.setStyle(Paint.Style.STROKE);
+        focusEdge.setStrokeWidth(edge.getStrokeWidth());
     }
 
     /**
@@ -61,8 +65,15 @@ final class AppTile extends View {
      */
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
-        gloss.setShader(new android.graphics.RadialGradient(0, 0, w * 0.85f,
-                new int[] {0x47FFFFFF, 0x1AFFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
+        if (w <= 0 || h <= 0) return;
+        gloss.setShader(new RadialGradient(0, 0, w * 0.85f,
+                new int[] {0x5CFFFFFF, 0x1FFFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
+                Shader.TileMode.CLAMP));
+        edge.setShader(new LinearGradient(0, 0, 0, h,
+                new int[] {0x66FFFFFF, 0x22FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
+                Shader.TileMode.CLAMP));
+        focusEdge.setShader(new LinearGradient(0, 0, 0, h,
+                new int[] {0xA8FFFFFF, 0x33FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
         placeLight(0f);
     }
@@ -79,13 +90,21 @@ final class AppTile extends View {
         int w = getWidth(), h = getHeight();
         rect.set(0, 0, w, h);
         if (app.art != null) c.drawBitmap(app.art, null, rect, bmp);
-        if (glow > 0f) {
-            gloss.setAlpha(Math.round(255 * glow));
+        float g = Math.max(0f, Math.min(1f, glow));
+        if (g > 0f) {
+            gloss.setAlpha(Math.round(255 * g));
             c.drawRoundRect(rect, radius, radius, gloss);
         }
         float in = edge.getStrokeWidth() / 2;
         rect.inset(in, in);
-        c.drawRoundRect(rect, radius, radius, edge);
+        if (g < 1f) {
+            edge.setAlpha(Math.round(255 * (1f - g)));
+            c.drawRoundRect(rect, radius, radius, edge);
+        }
+        if (g > 0f) {
+            focusEdge.setAlpha(Math.round(255 * g));
+            c.drawRoundRect(rect, radius, radius, focusEdge);
+        }
     }
 
     @Override
@@ -101,7 +120,7 @@ final class AppTile extends View {
             setTranslationY(-dy * pull);
         }
         animate().scaleX(gained ? GridPanel.FOCUS_SCALE : 1f).scaleY(gained ? GridPanel.FOCUS_SCALE : 1f)
-                .translationZ(gained ? Ui.dp(22) : 0).translationX(0).translationY(0)
+                .translationZ(gained ? Ui.dp(24) : 0).translationX(0).translationY(0)
                 .setDuration(gained ? 320 : 280).setInterpolator(Spring.FOCUS).start();
         label.animate().alpha(gained && showLabel ? 1f : 0f).translationY(gained ? Ui.dp(8) : 0)
                 .setDuration(gained ? 220 : 120).setInterpolator(EASE).start();
