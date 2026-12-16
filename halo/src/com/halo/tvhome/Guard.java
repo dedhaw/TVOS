@@ -62,6 +62,8 @@ import java.util.Locale;
 public final class Guard extends AccessibilityService {
     static final String AMAZON = "com.amazon.tv.launcher";
     private static final String AMAZON_HOME = "com.amazon.tv.launcher.ui.HomeActivity_vNext";
+    private static final String HOME_STARTER = "com.amazon.firehomestarter";
+    private static final String PROFILE_PICKER = "com.amazon.ftv.profilepicker";
     private static final long COVER_MAX_MS = 1500;
     private static final long LAUNCH_FALLBACK_MS = 150;
     private static final long SHOWN_DELAY_MS = Build.VERSION.SDK_INT >= 34 ? 300 : 0;
@@ -186,13 +188,22 @@ public final class Guard extends AccessibilityService {
         super.onDestroy();
     }
 
+    private static boolean isAmazonHomePackage(CharSequence pkg) {
+        return AMAZON.contentEquals(pkg) || HOME_STARTER.contentEquals(pkg) || PROFILE_PICKER.contentEquals(pkg);
+    }
+
+    private static boolean isAmazonHomeWindow(CharSequence pkg, CharSequence cls) {
+        if (AMAZON.contentEquals(pkg)) return cls != null && AMAZON_HOME.contentEquals(cls);
+        return HOME_STARTER.contentEquals(pkg) || PROFILE_PICKER.contentEquals(pkg);
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent e) {
         if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
         CharSequence pkg = e.getPackageName(), cls = e.getClassName();
         if (pkg == null) return;
         log("window " + pkg + "/" + cls);
-        if (!AMAZON.contentEquals(pkg)) {
+        if (!isAmazonHomePackage(pkg)) {
             if ("com.android.systemui".contentEquals(pkg) || "android".contentEquals(pkg)) return;
             boolean own = getPackageName().contentEquals(pkg);
             if (own && !OwnWindow.showsWhatIsInFront(cls, View.class.getName(),
@@ -205,7 +216,7 @@ public final class Guard extends AccessibilityService {
             return;
         }
         lastSawHome = false;
-        onAmazonHome = cls != null && AMAZON_HOME.contentEquals(cls);
+        onAmazonHome = isAmazonHomeWindow(pkg, cls);
         if (paused || !onAmazonHome) {
             cancelRetry();
             return;

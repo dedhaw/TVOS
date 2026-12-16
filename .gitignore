@@ -17,6 +17,7 @@ local.properties
 
 # Personal files pushed to / pulled from the TV
 backup/
+backups/
 art/
 wallpapers/
 *.heic

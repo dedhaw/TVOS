@@ -1113,10 +1113,9 @@ public class HomeActivity extends Activity
 
     /** Your account. */
     private void buildProfile(Dropdown d) {
-        d.header(R.drawable.ic_home, profileName(), "Google account");
-        d.row(R.drawable.ic_gear, "Accounts & Sign-in", null,
-                then(() -> Actions.start(this, new Intent(Settings.ACTION_SYNC_SETTINGS), new Intent(Settings.ACTION_SETTINGS))));
-        d.row(R.drawable.ic_gear, "Settings", null, then(() -> Actions.settings(this)));
+        d.header(R.drawable.ic_home, profileName(), "Halo Home");
+        d.row(R.drawable.ic_grid, "Applications", null, then(() -> Actions.apps(this)));
+        d.row(R.drawable.ic_gear, "Device Settings", null, then(() -> Actions.settings(this)));
     }
 
     // ---- moving --------------------------------------------------------------------------

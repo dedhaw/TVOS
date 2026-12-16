@@ -7,13 +7,15 @@ GUARD := $(PKG)/$(PKG).Guard
 OUT ?= /tmp/tvos-screen.png
 
 .DEFAULT_GOAL := help
-.PHONY: help build connect deploy font wallpaper video-wallpaper screenshot logs clean
+.PHONY: help build connect deploy debloat restore font wallpaper video-wallpaper screenshot logs clean
 
 help:
 	@echo "Halo Home (TVOS) targets:"
 	@echo "  make build                 Build halo/build/HaloHome.apk"
 	@echo "  make connect               Connect (if TV_IP is set) and verify ADB device"
 	@echo "  make deploy                Build, install, configure permissions/Guard, and launch"
+	@echo "  make debloat               Backup TV state, debloat Fire OS 7, push DNSFilter hosts"
+	@echo "  make restore               Restore Fire OS 7 packages, policies, and screensaver"
 	@echo "  make font                  Push UI font via ./install-font.sh"
 	@echo "  make wallpaper FILE=<path> Push and set wallpaper via ./set-wallpaper.sh"
 	@echo "  make video-wallpaper FILE=<path> [NAME=<name>]  Push and set video wallpaper via ./set-video-wallpaper.sh"
@@ -44,6 +46,9 @@ deploy: build connect
 	$(ADB) shell appops write-settings >/dev/null 2>&1 || true
 	$(ADB) shell cmd notification allow_listener $(PKG)/$(PKG).MediaListener
 	$(ADB) shell settings put system sound_effects_enabled 0
+	$(ADB) shell settings put global alarm_manager_constants min_futurity=0
+	$(ADB) shell settings put secure screensaver_components $(PKG)/.ArtModeDream
+	$(ADB) shell settings put secure screensaver_enabled 1
 	@orig=$$($(ADB) shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r'); \
 	[ "$$orig" = "null" ] && orig=""; \
 	cur=$$(printf '%s' "$$orig" | tr ':' '\n' | { grep -vxF -e "$(GUARD)" -e "$(PKG)/.Guard" -e "tv.dumbtv.home/tv.dumbtv.home.Guard" -e "" || true; } | paste -sd: -); \
@@ -66,6 +71,12 @@ deploy: build connect
 	fi; \
 	echo "verified: Halo home button is bound"
 	$(ADB) shell am start -n $(PKG)/.HomeActivity
+
+debloat: connect
+	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./debloat.sh
+
+restore: connect
+	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./restore.sh
 
 font: connect
 	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./install-font.sh
