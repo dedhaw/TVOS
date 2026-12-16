@@ -12,32 +12,41 @@ import android.graphics.Shader;
 import android.view.View;
 
 /**
- * The dock's glass: draws the frosted wallpaper exactly where the dock sits on screen (so it
- * reads as a blur of what is behind it), then a deep translucent tint, a 160° diagonal
- * specular sheen and a directional beveled rim. Corners are concentric with the icons:
- * dock radius = icon radius + padding.
+ * The dock's glass: draws the refracted/frosted wallpaper behind the dock, then a deep
+ * translucent tint, a 160° diagonal specular sheen, an upper curved meniscus reflection,
+ * an optical thickness inner shadow, an optional chromatic prism bevel, a directional Fresnel
+ * rim, and a top-edge catchlight. Corners are concentric with the icons: dock radius = icon radius + padding.
  */
 final class FrostDock extends View {
     private final Paint frost = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint refracted = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint meniscus = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint innerShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint prismRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint lip = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint topCatchlight = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix m = new Matrix();
     private final RectF r = new RectF();
     private final int[] loc = new int[2];
     private BitmapShader shader;
     private BitmapShader refractedShader;
     private Bitmap refractedBmp;
+    private float rimHalf;
+    private float innerShadowIn;
+    private float prismIn;
+    private float topCatchHalf;
     float radius;
     /** When true, scroll state is active — use the screen-space shader instead of refraction. */
     private boolean scrolling;
 
     FrostDock(Context c) {
         super(c);
+        innerShadow.setStyle(Paint.Style.STROKE);
+        prismRim.setStyle(Paint.Style.STROKE);
         rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
+        topCatchlight.setStyle(Paint.Style.STROKE);
         setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
             public void getOutline(View v, android.graphics.Outline o) {
@@ -75,26 +84,52 @@ final class FrostDock extends View {
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
+        if (w <= 0 || h <= 0) return;
         int cl = GlassConfig.clarity();
+        float rimW = Math.max(1f, Ui.density * 1.1f);
+        rim.setStrokeWidth(rimW);
+        rimHalf = rimW * 0.5f;
+
+        innerShadow.setStrokeWidth(Math.max(1f, Ui.density * 1.25f));
+        innerShadow.setColor(GlassConfig.rimInnerShadow(cl));
+        innerShadowIn = rimW + Ui.density * 0.75f;
+
+        prismRim.setStrokeWidth(Math.max(1f, Ui.density * 1.25f));
+        prismIn = Ui.density * 0.9f;
+
+        float topW = Math.max(1f, Ui.density);
+        topCatchlight.setStrokeWidth(topW);
+        topCatchHalf = topW * 0.5f;
+
         tint.setColor(GlassConfig.lighterMode() ? GlassConfig.dockTintLighter(cl) : GlassConfig.dockTint(cl));
-        sheen.setShader(new LinearGradient(0, 0, w * 0.35f, h,
-                new int[] {GlassConfig.sheenTop(cl), 0x0AFFFFFF, 0x04FFFFFF, GlassConfig.sheenBottom(cl)},
-                new float[] {0f, 0.38f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-        rim.setShader(new LinearGradient(0, 0, w * 0.45f, h,
+        sheen.setShader(new LinearGradient(0, 0, w * 0.40f, h,
+                new int[] {GlassConfig.sheenTop(cl), 0x0CFFFFFF, 0x03FFFFFF, GlassConfig.sheenBottom(cl)},
+                new float[] {0f, 0.36f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+        meniscus.setShader(new LinearGradient(0, 0, 0, Math.max(1f, h * 0.32f),
+                new int[] {0x36FFFFFF, 0x0CFFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+        prismRim.setShader(new LinearGradient(0, 0, w * 0.65f, h,
+                new int[] {GlassConfig.prismCool(cl), 0x00FFFFFF, 0x00FFFFFF, GlassConfig.prismWarm(cl)},
+                new float[] {0f, 0.35f, 0.68f, 1f}, Shader.TileMode.CLAMP));
+        rim.setShader(new LinearGradient(0, 0, w * 0.55f, h,
                 new int[] {GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl)},
-                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
+        topCatchlight.setShader(new LinearGradient(0, 0, 0, Math.max(1f, h * 0.24f),
+                new int[] {0xC0FFFFFF, 0x24FFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.4f, 1f}, Shader.TileMode.CLAMP));
     }
 
     @Override
     protected void onDraw(Canvas c) {
-        r.set(0, 0, getWidth(), getHeight());
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        r.set(0, 0, w, h);
         // Refracted backdrop: drawn at rest, not scrolling, when refraction is enabled.
-        boolean useRefracted = refractedShader != null && !scrolling && GlassConfig.refract()
-                && !GlassConfig.lighterMode();
+        boolean useRefracted = refractedShader != null && refractedBmp != null && !refractedBmp.isRecycled()
+                && !scrolling && GlassConfig.refract() && !GlassConfig.lighterMode();
         if (useRefracted) {
-            // The baked bitmap is half-resolution; scale it up to the dock's size.
             m.reset();
-            m.setScale(getWidth() / (float) refractedBmp.getWidth(), getHeight() / (float) refractedBmp.getHeight());
+            m.setScale(w / (float) refractedBmp.getWidth(), h / (float) refractedBmp.getHeight());
             refractedShader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, refracted);
         } else if (shader != null) {
@@ -105,15 +140,27 @@ final class FrostDock extends View {
         }
         c.drawRoundRect(r, radius, radius, tint);
         c.drawRoundRect(r, radius, radius, sheen);
-        float in = rim.getStrokeWidth() / 2;
-        r.inset(in, in);
-        c.drawRoundRect(r, radius - in, radius - in, rim);
-        // Subtle upper specular lip highlight along the top edge.
-        lip.setStyle(Paint.Style.STROKE);
-        lip.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
-        lip.setColor(0x4DFFFFFF);
-        r.set(0, 0, getWidth(), getHeight());
-        r.inset(lip.getStrokeWidth() / 2, lip.getStrokeWidth() / 2 + Ui.dp(1f));
-        c.drawRoundRect(r, radius - lip.getStrokeWidth() / 2, radius - lip.getStrokeWidth() / 2, lip);
+        c.drawRoundRect(r, radius, radius, meniscus);
+
+        // Optical thickness inner shadow groove inside the rim (skip when baked refraction already includes it).
+        if (!useRefracted) {
+            r.set(0, 0, w, h);
+            r.inset(innerShadowIn, innerShadowIn);
+            c.drawRoundRect(r, Math.max(0f, radius - innerShadowIn), Math.max(0f, radius - innerShadowIn), innerShadow);
+        }
+
+        if (GlassConfig.dispersion() && !GlassConfig.lighterMode()) {
+            r.set(0, 0, w, h);
+            r.inset(prismIn, prismIn);
+            c.drawRoundRect(r, Math.max(0f, radius - prismIn), Math.max(0f, radius - prismIn), prismRim);
+        }
+
+        r.set(0, 0, w, h);
+        r.inset(rimHalf, rimHalf);
+        c.drawRoundRect(r, Math.max(0f, radius - rimHalf), Math.max(0f, radius - rimHalf), rim);
+
+        r.set(0, 0, w, h);
+        r.inset(topCatchHalf, topCatchHalf);
+        c.drawRoundRect(r, Math.max(0f, radius - topCatchHalf), Math.max(0f, radius - topCatchHalf), topCatchlight);
     }
 }

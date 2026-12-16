@@ -1,8 +1,11 @@
 package com.halo.tvhome;
 
 import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 
 /** Shared Liquid Glass-style surfaces: translucent fill, hairline edge, white when focused. */
@@ -14,6 +17,18 @@ final class Glass {
             new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
             new int[] {0xFF000000, 0xD9FFFFFF});
 
+    private static GradientDrawable grad(float radiusPx, int[] colors) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors);
+        g.setCornerRadius(radiusPx);
+        return g;
+    }
+
+    private static GradientDrawable rimOnly(float radiusPx, int widthPx, int color) {
+        GradientDrawable g = grad(radiusPx, new int[] {0x00000000, 0x00000000});
+        g.setStroke(widthPx, color);
+        return g;
+    }
+
     static GradientDrawable flat(float radiusDp, int fill) {
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(Ui.dp(radiusDp));
@@ -22,28 +37,30 @@ final class Glass {
         return g;
     }
 
-    /** Translucent tint, a specular sheen across the top half and a bright hairline rim. */
+    /** Translucent gradient base, upper curved meniscus sheen, bottom caustic bounce and bright bevel rim. */
     static Drawable panel(float radiusDp, int fill) {
         float r = Ui.dp(radiusDp);
-        GradientDrawable base = new GradientDrawable();
-        base.setCornerRadius(r);
-        base.setColor(fill);
-        GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x29FFFFFF, 0x08FFFFFF, 0x00FFFFFF});
-        sheen.setCornerRadius(r);
-        GradientDrawable rim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x00000000, 0x00000000});
-        rim.setCornerRadius(r);
-        rim.setStroke(Math.max(1, Ui.dp(0.75f)), 0x40FFFFFF);
-        return new android.graphics.drawable.LayerDrawable(new Drawable[] {base, sheen, rim});
+        GradientDrawable base;
+        int a = Color.alpha(fill);
+        if (a == 0) {
+            base = new GradientDrawable();
+            base.setCornerRadius(r);
+            base.setColor(0);
+        } else {
+            int topA = Math.min(255, Math.round(a * 1.08f));
+            int top = (topA << 24) | (fill & 0x00FFFFFF);
+            base = grad(r, new int[] {top, fill});
+        }
+        GradientDrawable sheen = grad(r, new int[] {0x38FFFFFF, 0x0CFFFFFF, 0x00FFFFFF});
+        GradientDrawable caustic = grad(r, new int[] {0x00FFFFFF, 0x00FFFFFF, 0x14FFFFFF});
+        GradientDrawable rim = rimOnly(r, Math.max(1, Ui.dp(0.85f)), 0x5CFFFFFF);
+        return new LayerDrawable(new Drawable[] {base, sheen, caustic, rim});
     }
 
     /** Pill or circle button background (radiusDp large enough = circle). */
     static Drawable button(float radiusDp, int idleFill) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0xF0FFFFFF, 0xDEF4F4F7});
-        on.setCornerRadius(Ui.dp(radiusDp));
+        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0xF0FFFFFF, 0xDEF4F4F7});
         s.addState(new int[] {android.R.attr.state_focused}, on);
         s.addState(new int[] {}, panel(radiusDp, idleFill));
         return s;
@@ -55,23 +72,19 @@ final class Glass {
      */
     static Drawable softRow(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0xF0FFFFFF, 0xDEF4F4F7});
-        on.setCornerRadius(Ui.dp(radiusDp));
+        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0xF0FFFFFF, 0xDEF4F4F7});
         s.addState(new int[] {android.R.attr.state_focused}, on);
-        s.addState(new int[] {}, new android.graphics.drawable.ColorDrawable(0));
+        s.addState(new int[] {}, new ColorDrawable(0));
         return s;
     }
 
     /** Translucent glass platter shown only under a focused glyph button. */
     static Drawable focusPlatter(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x47FFFFFF, 0x2EFFFFFF});
-        on.setCornerRadius(Ui.dp(radiusDp));
-        on.setStroke(Math.max(1, Ui.dp(0.5f)), 0x33FFFFFF);
+        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0x5CFFFFFF, 0x36FFFFFF});
+        on.setStroke(Math.max(1, Ui.dp(0.75f)), 0x66FFFFFF);
         s.addState(new int[] {android.R.attr.state_focused}, on);
-        s.addState(new int[] {}, new android.graphics.drawable.ColorDrawable(0));
+        s.addState(new int[] {}, new ColorDrawable(0));
         s.setEnterFadeDuration(160);
         s.setExitFadeDuration(140);
         return s;
@@ -80,12 +93,10 @@ final class Glass {
     /** White text/icons on dark glass, in both states: tvOS 26 focus brightens the glass instead. */
     static final ColorStateList ON_GLASS = ColorStateList.valueOf(0xFFFFFFFF);
 
-    /** tvOS 26 focus on dark glass: a brighter, still-translucent frosted fill with a bright rim. */
+    /** tvOS 26 focus on dark glass: luminous frosted fill with a bright specular rim. */
     static GradientDrawable glassLit(float radiusDp) {
-        GradientDrawable on = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x80FFFFFF, 0x52FFFFFF});
-        on.setCornerRadius(Ui.dp(radiusDp));
-        on.setStroke(Math.max(1, Ui.dp(0.75f)), 0x99FFFFFF);
+        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0x94FFFFFF, 0x62FFFFFF});
+        on.setStroke(Math.max(1, Ui.dp(1f)), 0xD8FFFFFF);
         return on;
     }
 
@@ -101,22 +112,22 @@ final class Glass {
     static Drawable glassRow(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[] {android.R.attr.state_focused}, glassLit(radiusDp));
-        s.addState(new int[] {}, new android.graphics.drawable.ColorDrawable(0));
+        s.addState(new int[] {}, new ColorDrawable(0));
         s.setEnterFadeDuration(120);
         s.setExitFadeDuration(120);
         return s;
     }
 
-    /** Translucent glass card for the Settings UI: crisp white on focus. */
+    /** Layered Liquid Glass card for the Settings UI: crisp bright white on focus. */
     static Drawable settingsCard(float radiusDp) {
+        float r = Ui.dp(radiusDp);
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable idle = new GradientDrawable();
-        idle.setCornerRadius(Ui.dp(radiusDp));
-        idle.setColor(0x18FFFFFF);
-        idle.setStroke(Math.max(1, Ui.dp(0.75f)), 0x29FFFFFF);
-        GradientDrawable on = new GradientDrawable();
-        on.setCornerRadius(Ui.dp(radiusDp));
-        on.setColor(0xFFFFFFFF);
+        Drawable idle = new LayerDrawable(new Drawable[] {
+                grad(r, new int[] {0x22FFFFFF, 0x14FFFFFF}),
+                grad(r, new int[] {0x24FFFFFF, 0x00FFFFFF, 0x00FFFFFF}),
+                rimOnly(r, Math.max(1, Ui.dp(0.75f)), 0x42FFFFFF)
+        });
+        GradientDrawable on = grad(r, new int[] {0xFFFFFFFF, 0xFFF2F4FA});
         s.addState(new int[] {android.R.attr.state_focused}, on);
         s.addState(new int[] {}, idle);
         s.setEnterFadeDuration(140);
@@ -124,22 +135,22 @@ final class Glass {
         return s;
     }
 
-    /** Category rail row: transparent idle, subtle wash when active, white when focused. */
+    /** Category rail row: transparent idle, layered glass wash when active, crisp white when focused. */
     static Drawable settingsCategory(float radiusDp, boolean active) {
+        float r = Ui.dp(radiusDp);
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = new GradientDrawable();
-        on.setCornerRadius(Ui.dp(radiusDp));
-        on.setColor(0xFFFFFFFF);
-        GradientDrawable activeFill = new GradientDrawable();
-        activeFill.setCornerRadius(Ui.dp(radiusDp));
-        activeFill.setColor(0x22FFFFFF);
-        activeFill.setStroke(Math.max(1, Ui.dp(0.75f)), 0x33FFFFFF);
-        GradientDrawable idle = new GradientDrawable();
-        idle.setCornerRadius(Ui.dp(radiusDp));
-        idle.setColor(0x00FFFFFF);
+        GradientDrawable on = grad(r, new int[] {0xFFFFFFFF, 0xFFF2F4FA});
         s.addState(new int[] {android.R.attr.state_focused}, on);
-        if (active) s.addState(new int[] {}, activeFill);
-        else s.addState(new int[] {}, idle);
+        if (active) {
+            Drawable activeFill = new LayerDrawable(new Drawable[] {
+                    grad(r, new int[] {0x26FFFFFF, 0x18FFFFFF}),
+                    grad(r, new int[] {0x22FFFFFF, 0x00FFFFFF, 0x00FFFFFF}),
+                    rimOnly(r, Math.max(1, Ui.dp(0.75f)), 0x48FFFFFF)
+            });
+            s.addState(new int[] {}, activeFill);
+        } else {
+            s.addState(new int[] {}, new ColorDrawable(0));
+        }
         s.setEnterFadeDuration(140);
         s.setExitFadeDuration(140);
         return s;
@@ -152,7 +163,7 @@ final class Glass {
         on.setCornerRadius(Ui.dp(radiusDp));
         on.setColor(0xFFFFFFFF);
         s.addState(new int[] {android.R.attr.state_focused}, on);
-        s.addState(new int[] {}, new android.graphics.drawable.ColorDrawable(0));
+        s.addState(new int[] {}, new ColorDrawable(0));
         return s;
     }
 
