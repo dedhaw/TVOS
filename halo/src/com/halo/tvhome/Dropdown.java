@@ -22,6 +22,12 @@ final class Dropdown extends FrameLayout {
     private static final int WIDTH = 4 * 48 + 3 * 10, RADIUS = 22, INSET = 8, GAP = 6, ROW_H = 40;
     private static final float ROW_RADIUS = RADIUS - INSET;
     private final LinearLayout card;
+    private final android.view.ViewOutlineProvider panelOutline = new android.view.ViewOutlineProvider() {
+        @Override
+        public void getOutline(View v, android.graphics.Outline o) {
+            o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(RADIUS));
+        }
+    };
     private Runnable onClose;
 
     Dropdown(Context c) {
@@ -57,9 +63,12 @@ final class Dropdown extends FrameLayout {
         card.requestLayout();
         int cl = GlassConfig.clarity();
         android.graphics.Bitmap snap = GlassConfig.lighterMode() ? null : behind;
-        card.setBackground(new FrostDrawable(card, snap, Ui.dp(RADIUS),
+        FrostDrawable fd = new FrostDrawable(card, snap, Ui.dp(RADIUS),
                 GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
+        if (snap != null) fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+        card.setBackground(fd);
+        card.setOutlineProvider(panelOutline);
         card.setElevation(Ui.dp(20));
         card.setPadding(Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET - GAP));
         this.behind = behind;
@@ -156,6 +165,7 @@ final class Dropdown extends FrameLayout {
 
     Dropdown ccGrid() {
         card.setBackground(null);
+        card.setOutlineProvider(null);
         card.setElevation(0);
         card.setPadding(0, 0, 0, 0);
         ccGrid = new GridLayout(getContext());
@@ -175,17 +185,17 @@ final class Dropdown extends FrameLayout {
         android.graphics.Bitmap snap = GlassConfig.lighterMode() ? null : behind;
         int washTop = GlassConfig.ccWashTop(cl);
         int washBottom = GlassConfig.ccWashBottom(cl);
-        android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
-        bg.addState(new int[] {android.R.attr.state_focused}, new android.graphics.drawable.LayerDrawable(
-                new android.graphics.drawable.Drawable[] {
-                        new FrostDrawable(t, snap, r, washTop, washBottom, 0, 0, 0, false), litPx(r)}));
-        // Frosted, mostly opaque glass (Apple's Control Center reads well over any background):
-        // a smoky grey fill over the blur, lighter at the top, with a bright rim.
-        bg.addState(new int[] {}, new FrostDrawable(t, snap, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
-        bg.setEnterFadeDuration(150);
-        bg.setExitFadeDuration(150);
-        t.setBackground(bg);
+        FrostDrawable fd = new FrostDrawable(t, snap, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
+        if (snap != null) {
+            fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+        }
+        t.setBackground(fd);
+        android.graphics.drawable.StateListDrawable fg = new android.graphics.drawable.StateListDrawable();
+        fg.addState(new int[] {android.R.attr.state_focused}, litPx(r));
+        fg.setEnterFadeDuration(150);
+        fg.setExitFadeDuration(150);
+        t.setForeground(fg);
         // Explicit outline: the glass drawable has none, which would give a square shadow.
         t.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
@@ -324,6 +334,9 @@ final class Dropdown extends FrameLayout {
     void hide() {
         if (!isOpen()) return;
         setVisibility(GONE);
+        behind = null;
+        card.removeAllViews();
+        card.setBackground(null);
         Runnable r = onClose;
         onClose = null;
         if (r != null) r.run();

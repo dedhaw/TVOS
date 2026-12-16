@@ -29,6 +29,7 @@ final class AppTile extends View {
     private final Paint bmpFocus = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focusEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint prismEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gloss = new Paint();
     private final Matrix sheenMatrix = new Matrix();
     private final RectF rect = new RectF();
@@ -57,6 +58,8 @@ final class AppTile extends View {
         edge.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
         focusEdge.setStyle(Paint.Style.STROKE);
         focusEdge.setStrokeWidth(edge.getStrokeWidth());
+        prismEdge.setStyle(Paint.Style.STROKE);
+        prismEdge.setStrokeWidth(Math.max(1, Ui.dp(1f)));
     }
 
     /**
@@ -68,13 +71,16 @@ final class AppTile extends View {
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         if (w <= 0 || h <= 0) return;
         gloss.setShader(new RadialGradient(0, 0, w * 0.85f,
-                new int[] {0x5CFFFFFF, 0x1FFFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
+                new int[] {0x6BFFFFFF, 0x26FFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
                 Shader.TileMode.CLAMP));
         edge.setShader(new LinearGradient(0, 0, w * 0.45f, h,
                 new int[] {0x73FFFFFF, 0x26FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
         focusEdge.setShader(new LinearGradient(0, 0, w * 0.45f, h,
-                new int[] {0xD9FFFFFF, 0x45FFFFFF, 0x66FFFFFF}, new float[] {0f, 0.5f, 1f},
+                new int[] {0xF2FFFFFF, 0x55FFFFFF, 0x99FFFFFF}, new float[] {0f, 0.5f, 1f},
+                Shader.TileMode.CLAMP));
+        prismEdge.setShader(new LinearGradient(0, 0, w * 0.65f, h,
+                new int[] {0x55A8E8FF, 0x00FFFFFF, 0x44FFD8B0}, new float[] {0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
         placeLight(0f);
     }
@@ -132,6 +138,11 @@ final class AppTile extends View {
         if (g > 0f) {
             focusEdge.setAlpha(Math.round(255 * g));
             c.drawRoundRect(rect, radius, radius, focusEdge);
+            if (GlassConfig.dispersion() && !GlassConfig.lighterMode()) {
+                rect.inset(in, in);
+                prismEdge.setAlpha(Math.round(255 * g));
+                c.drawRoundRect(rect, Math.max(0f, radius - in), Math.max(0f, radius - in), prismEdge);
+            }
         }
     }
 

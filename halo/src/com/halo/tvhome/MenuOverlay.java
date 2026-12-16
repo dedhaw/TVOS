@@ -2,11 +2,14 @@ package com.halo.tvhome;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -15,22 +18,29 @@ import java.util.function.IntConsumer;
 
 /** A tvOS-style glass action sheet: dark frosted card, the focused row turns white. */
 final class MenuOverlay extends FrameLayout {
+    private static final int RADIUS = 28;
     private final LinearLayout card;
     private Runnable onClose;
 
     MenuOverlay(Context c) {
         super(c);
-        setBackgroundColor(0xA6000000);
+        setBackgroundColor(0x66000000);
         setClickable(true);
         card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(18);
         card.setPadding(pad, Ui.dp(22), pad, pad);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(28));
+        bg.setCornerRadius(Ui.dp(RADIUS));
         bg.setColor(0xF02C2C2E);
         bg.setStroke(Math.max(1, Ui.dp(0.75f)), 0x33FFFFFF);
         card.setBackground(bg);
+        card.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(RADIUS));
+            }
+        });
         card.setElevation(Ui.dp(24));
         addView(card, new LayoutParams(Ui.dp(400), LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         setVisibility(GONE);
@@ -41,8 +51,20 @@ final class MenuOverlay extends FrameLayout {
     }
 
     void show(String title, String subtitle, String[] items, IntConsumer onPick, Runnable onClose) {
+        show(title, subtitle, items, null, onPick, onClose);
+    }
+
+    void show(String title, String subtitle, String[] items, Bitmap behind, IntConsumer onPick, Runnable onClose) {
         this.onClose = onClose;
         card.removeAllViews();
+        setBackgroundColor(0x66000000);
+        int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        FrostDrawable fd = new FrostDrawable(card, snap, Ui.dp(RADIUS),
+                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
+        card.setBackground(fd);
+        fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
         Context c = getContext();
 
         TextView t = new TextView(c);
