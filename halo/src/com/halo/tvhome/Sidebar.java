@@ -148,7 +148,11 @@ final class Sidebar extends FrameLayout {
 
     /** Light vibrant material over a live blur of what is behind the panel. */
     private Drawable frost(Bitmap behind) {
-        return new FrostDrawable(panel, behind, Ui.dp(RADIUS), 0xA6DCDCE0, 0x8CB4B4BA, 0x66FFFFFF);
+        int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        return new FrostDrawable(panel, snap, Ui.dp(RADIUS),
+                GlassConfig.sidebarWashTop(cl), GlassConfig.sidebarWashBottom(cl),
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
     }
 
     void close() {

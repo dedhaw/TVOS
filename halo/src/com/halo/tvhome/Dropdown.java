@@ -55,7 +55,11 @@ final class Dropdown extends FrameLayout {
         card.removeAllViews();
         card.getLayoutParams().width = Ui.dp(widthDp);
         card.requestLayout();
-        card.setBackground(new FrostDrawable(card, behind, Ui.dp(RADIUS), 0x8C3A3A3E, 0x992C2C30, 0x40FFFFFF));
+        int cl = GlassConfig.clarity();
+        android.graphics.Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        card.setBackground(new FrostDrawable(card, snap, Ui.dp(RADIUS),
+                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
         card.setElevation(Ui.dp(20));
         card.setPadding(Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET - GAP));
         this.behind = behind;
@@ -167,13 +171,18 @@ final class Dropdown extends FrameLayout {
         int h = Ui.dp(rowSpan * CC_UNIT + (rowSpan - 1) * CC_GAP);
         // Rounded square for the big tile; capsules and circles (radius = half height) otherwise.
         final float r = rowSpan > 1 ? Ui.dp(CC_RADIUS) : h / 2f;
+        int cl = GlassConfig.clarity();
+        android.graphics.Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        int washTop = GlassConfig.ccWashTop(cl);
+        int washBottom = GlassConfig.ccWashBottom(cl);
         android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
         bg.addState(new int[] {android.R.attr.state_focused}, new android.graphics.drawable.LayerDrawable(
                 new android.graphics.drawable.Drawable[] {
-                        new FrostDrawable(t, behind, r, 0xA6545458, 0xB33A3A3E, 0), litPx(r)}));
+                        new FrostDrawable(t, snap, r, washTop, washBottom, 0, 0, 0, false), litPx(r)}));
         // Frosted, mostly opaque glass (Apple's Control Center reads well over any background):
         // a smoky grey fill over the blur, lighter at the top, with a bright rim.
-        bg.addState(new int[] {}, new FrostDrawable(t, behind, r, 0xA6545458, 0xB33A3A3E, 0x59FFFFFF));
+        bg.addState(new int[] {}, new FrostDrawable(t, snap, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
         bg.setEnterFadeDuration(150);
         bg.setExitFadeDuration(150);
         t.setBackground(bg);
@@ -276,7 +285,7 @@ final class Dropdown extends FrameLayout {
 
     /** Control Center tiles arrive one after another, each popping in on a spring. */
     private void cascade() {
-        if (ccGrid == null || ccGrid.getParent() != card) return;
+        if (GlassConfig.lighterMode() || ccGrid == null || ccGrid.getParent() != card) return;
         for (int i = 0; i < ccGrid.getChildCount(); i++) {
             View t = ccGrid.getChildAt(i);
             t.setAlpha(0f);
@@ -293,12 +302,19 @@ final class Dropdown extends FrameLayout {
         card.setPivotX(card.getWidth() > 0 ? card.getWidth() : Ui.dp(290));
         card.setPivotY(0);
         card.setAlpha(0f);
-        card.setScaleX(0.92f);
-        card.setScaleY(0.92f);
-        card.setTranslationY(-Ui.dp(8));
-        cascade();
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setDuration(340)
-                .setInterpolator(Spring.PANEL).start();
+        if (GlassConfig.lighterMode()) {
+            card.setScaleX(1f);
+            card.setScaleY(1f);
+            card.setTranslationY(0f);
+            card.animate().alpha(1f).setDuration(140).setInterpolator(AppTile.EASE).start();
+        } else {
+            card.setScaleX(0.92f);
+            card.setScaleY(0.92f);
+            card.setTranslationY(-Ui.dp(8));
+            cascade();
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setDuration(340)
+                    .setInterpolator(Spring.PANEL).start();
+        }
         post(() -> {
             View first = firstFocusable(card);
             if (first != null) first.requestFocus();

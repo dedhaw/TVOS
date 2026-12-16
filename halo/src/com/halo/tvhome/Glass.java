@@ -107,6 +107,44 @@ final class Glass {
         return s;
     }
 
+    /** Translucent glass card for the Settings UI: crisp white on focus. */
+    static Drawable settingsCard(float radiusDp) {
+        StateListDrawable s = new StateListDrawable();
+        GradientDrawable idle = new GradientDrawable();
+        idle.setCornerRadius(Ui.dp(radiusDp));
+        idle.setColor(0x18FFFFFF);
+        idle.setStroke(Math.max(1, Ui.dp(0.75f)), 0x29FFFFFF);
+        GradientDrawable on = new GradientDrawable();
+        on.setCornerRadius(Ui.dp(radiusDp));
+        on.setColor(0xFFFFFFFF);
+        s.addState(new int[] {android.R.attr.state_focused}, on);
+        s.addState(new int[] {}, idle);
+        s.setEnterFadeDuration(140);
+        s.setExitFadeDuration(140);
+        return s;
+    }
+
+    /** Category rail row: transparent idle, subtle wash when active, white when focused. */
+    static Drawable settingsCategory(float radiusDp, boolean active) {
+        StateListDrawable s = new StateListDrawable();
+        GradientDrawable on = new GradientDrawable();
+        on.setCornerRadius(Ui.dp(radiusDp));
+        on.setColor(0xFFFFFFFF);
+        GradientDrawable activeFill = new GradientDrawable();
+        activeFill.setCornerRadius(Ui.dp(radiusDp));
+        activeFill.setColor(0x22FFFFFF);
+        activeFill.setStroke(Math.max(1, Ui.dp(0.75f)), 0x33FFFFFF);
+        GradientDrawable idle = new GradientDrawable();
+        idle.setCornerRadius(Ui.dp(radiusDp));
+        idle.setColor(0x00FFFFFF);
+        s.addState(new int[] {android.R.attr.state_focused}, on);
+        if (active) s.addState(new int[] {}, activeFill);
+        else s.addState(new int[] {}, idle);
+        s.setEnterFadeDuration(140);
+        s.setExitFadeDuration(140);
+        return s;
+    }
+
     /** Row highlight used in lists: transparent until focused. */
     static Drawable row(float radiusDp) {
         StateListDrawable s = new StateListDrawable();

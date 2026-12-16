@@ -71,7 +71,7 @@ public class HomeActivity extends Activity
         @Override
         public void run() {
             refreshWeather();
-            ui.postDelayed(this, 30 * 60 * 1000);
+            ui.postDelayed(this, Weather.intervalMinutes(HomeActivity.this) * 60 * 1000L);
         }
     };
     private Dropdown dropdown;
@@ -79,6 +79,7 @@ public class HomeActivity extends Activity
     private MenuOverlay menu;
     private AppMenu appMenu;
     private WeatherPanel weatherPanel;
+    private HomeSettings homeSettings;
     /** Package last opened from Halo: Android protects it as the "previous" app. */
     private String lastLaunched;
 
@@ -108,6 +109,7 @@ public class HomeActivity extends Activity
         super.onCreate(b);
         Ui.init(this);
         prefs = getSharedPreferences("halo", MODE_PRIVATE);
+        GlassConfig.init(prefs);
         fx = new SoundFx(this, prefs);
         repo = new AppRepo(this, prefs, Ui.dp(GridPanel.TILE_W * GridPanel.FOCUS_SCALE), Ui.dp(GridPanel.TILE_H * GridPanel.FOCUS_SCALE));
         buildViews();
@@ -190,6 +192,7 @@ public class HomeActivity extends Activity
         weatherPanel.hide();
         dropdown.hide();
         sidebar.close();
+        homeSettings.close();
         if (moving != null) endMove();
         setMainFocus(true);
         focusFirst();
@@ -300,6 +303,45 @@ public class HomeActivity extends Activity
         root.addView(appMenu, match());
         weatherPanel = new WeatherPanel(this);
         root.addView(weatherPanel, match());
+        homeSettings = new HomeSettings(this, new HomeSettings.Host() {
+            @Override public void onSettingsClosed() {
+                setMainFocus(true);
+                focusFirst();
+            }
+            @Override public void onGlassChanged() {
+                rebuildGlass();
+                for (AppTile t : tiles.values()) t.refreshGlassStyle();
+            }
+            @Override public void onWallpaperSelected(String name) {
+                applyWallpaperAsync(name);
+            }
+            @Override public void onWallpaperStyleChanged() {
+                applyWallpaperAsync(prefs.getString("wallpaper", "Coast"));
+            }
+            @Override public void onRotationChanged() {
+                scheduleRotation();
+            }
+            @Override public void onClockFormatChanged() {
+                updateClock();
+            }
+            @Override public void onWeatherSettingsChanged(boolean refetch) {
+                applyWeatherSettings(refetch);
+            }
+            @Override public void onAppsChanged() {
+                reload();
+            }
+            @Override public void onProfileNameChanged() {
+                controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
+            }
+            @Override public void onRestartHome() {
+                finish();
+                startActivity(getIntent());
+            }
+            @Override public void onResetAllSettings() {
+                resetAllSettings();
+            }
+        }, repo, fx, prefs);
+        root.addView(homeSettings, match());
 
         root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldV, newV) -> {
             boolean inBar = newV != null && (isInside(newV, controlBar) || dropdown.isOpen());
@@ -344,9 +386,66 @@ public class HomeActivity extends Activity
         }
         float r = Ui.dp(ControlBar.HEIGHT / 2f);
         int bgAlpha = controlBar.getBackground() != null ? controlBar.getBackground().getAlpha() : 255;
-        weather.setBackground(new FrostDrawable(weather, sharp, r, 0x1A000000, 0x26000000, 0x8CFFFFFF));
-        controlBar.setBackground(new FrostDrawable(controlBar, sharp, r, 0x1A000000, 0x26000000, 0x8CFFFFFF));
+        int cl = GlassConfig.clarity();
+        int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
+        int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+        weather.setBackground(new FrostDrawable(weather, sharp, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true));
+        controlBar.setBackground(new FrostDrawable(controlBar, sharp, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true));
         controlBar.getBackground().setAlpha(bgAlpha);
+    }
+
+    /** Rebuilds the dock frost + baked optical lens refraction off the main thread. */
+    private void rebuildGlass() {
+        final Bitmap src = wallpaper;
+        final Bitmap art = (artKey != null && bgArt.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
+                ? ((android.graphics.drawable.BitmapDrawable) bgArt.getDrawable()).getBitmap() : null;
+        final Bitmap srcFinal = art != null ? art : src;
+        if (srcFinal == null) return;
+        int[] loc = new int[2];
+        grid.dock.getLocationOnScreen(loc);
+        final int w = grid.dock.getWidth(), h = grid.dock.getHeight();
+        final int left = loc[0], top = loc[1];
+        worker.execute(() -> {
+            final int cl = GlassConfig.clarity();
+            Bitmap dock = Art.toScreen(Art.dockBlur(srcFinal, cl), getResources().getDisplayMetrics());
+            Bitmap refracted = null;
+            if (GlassConfig.refract() && !GlassConfig.lighterMode() && w > 0 && h > 0) {
+                try {
+                    refracted = Art.refractDock(srcFinal, left, top, w, h, Ui.dp(GridPanel.DOCK_RADIUS), cl);
+                } catch (Exception ignored) {
+                }
+            }
+            final Bitmap refractedFinal = refracted;
+            ui.post(() -> {
+                wallpaperDock = dock;
+                setGlass(dock);
+                grid.dock.setRefracted(refractedFinal);
+                grid.dock.refreshGlass();
+            });
+        });
+    }
+
+    /** Applies the weather pill visibility + interval + format after a settings change. */
+    private void applyWeatherSettings(boolean refetch) {
+        weather.setVisibility(Weather.isShown(this) ? View.VISIBLE : View.INVISIBLE);
+        Weather.Now n = Weather.cached(this);
+        if (n != null) showWeather(n);
+        if (refetch) refreshWeather();
+    }
+
+    /** Clears every Halo preference and reloads the home screen. */
+    private void resetAllSettings() {
+        prefs.edit().clear().apply();
+        GlassConfig.init(prefs);
+        if (fx != null) fx.release();
+        fx = new SoundFx(this, prefs);
+        reload();
+        applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        updateClock();
+        controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
+        applyWeatherSettings(false);
     }
 
     private void refreshWeather() {
@@ -391,7 +490,11 @@ public class HomeActivity extends Activity
     private void showWeather(Weather.Now n) {
         if (n == null) return;
         weatherIcon.setImageResource(n.icon());
-        weatherTemp.setText(n.temp + "°");
+        weatherTemp.setText(Weather.formatTemp(this, n.temp));
+        if (!Weather.isShown(this)) {
+            weather.setVisibility(View.INVISIBLE);
+            return;
+        }
         if (weather.getVisibility() != View.VISIBLE) {
             weather.setAlpha(0f);
             weather.setVisibility(View.VISIBLE);
@@ -400,6 +503,9 @@ public class HomeActivity extends Activity
     }
 
     private String clockText() {
+        int fmt = GlassConfig.clockFormat();
+        if (fmt == 1) return String.valueOf(DateFormat.format("h:mm a", new Date()));
+        if (fmt == 2) return String.valueOf(DateFormat.format("H:mm", new Date()));
         return String.valueOf(DateFormat.format(DateFormat.is24HourFormat(this) ? "H:mm" : "h:mm a", new Date()));
     }
 
@@ -438,7 +544,7 @@ public class HomeActivity extends Activity
         Bitmap full = Scenery.load(this, name);
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         Bitmap soft = Art.toScreen(Art.blur(full), dm);
-        Bitmap dock = Art.toScreen(Art.dockBlur(full), dm);
+        Bitmap dock = Art.toScreen(Art.dockBlur(full, GlassConfig.clarity()), dm);
         Bitmap home = clearStyle() ? Art.scrim(Art.toScreen(full, dm))
                 : Art.scrim(Art.toScreen(Art.glassBlur(full), dm));
         if (!full.isRecycled()) full.recycle();
@@ -463,8 +569,8 @@ public class HomeActivity extends Activity
             bgSharp.setImageBitmap(wallpaper);
         }
         if (artKey == null) {
-            setGlass(wallpaperDock);
             bgFrost.setImageBitmap(wallpaperSoft);
+            rebuildGlass();
         }
         syncVideo();
     }
@@ -640,6 +746,7 @@ public class HomeActivity extends Activity
         if (row == currentRow) return;
         currentRow = row;
         float ty = row == 0 ? 0 : Ui.dp(150) - grid.rowY(row);
+        grid.dock.setScrolling(row != 0);
         content.animate().translationY(ty).setDuration(440).setInterpolator(Spring.SCROLL)
                 .setUpdateListener(a -> grid.dock.invalidate()).start();
         float top = row == 0 ? 1f : 0f;
@@ -660,7 +767,7 @@ public class HomeActivity extends Activity
     }
 
     private boolean anyOverlayOpen() {
-        return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen() || appMenu.isOpen() || weatherPanel.isOpen();
+        return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen() || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen();
     }
 
     /** Blocks the grid, Now Playing and the capsule while a panel owns focus. */
@@ -690,7 +797,7 @@ public class HomeActivity extends Activity
                 if (artKey == null) bgArt.setImageDrawable(null);
             }).start();
             bgFrost.setImageBitmap(wallpaperSoft);
-            setGlass(wallpaperDock);
+            rebuildGlass();
             return;
         }
         Bitmap[] cached = artCache.get(key);
@@ -712,14 +819,14 @@ public class HomeActivity extends Activity
             root.post(() -> { if (key.equals(artKey)) applyArt(new Bitmap[] {bg, null, null}); });
             // ...then the frosted versions for the scrolled grid and the dock glass.
             Bitmap soft = Art.toScreen(Art.blur(crop), dm);
-            Bitmap dock = Art.toScreen(Art.dockBlur(crop), dm);
+            Bitmap dock = Art.toScreen(Art.dockBlur(crop, GlassConfig.clarity()), dm);
             Bitmap[] set = {bg, soft, dock};
             android.util.Log.d("Halo", "backdrop " + (t1 - t0) + " ms, frost +" + (android.os.SystemClock.uptimeMillis() - t1) + " ms");
             root.post(() -> {
                 artCache.put(key, set);
                 if (key.equals(artKey)) {
                     bgFrost.setImageBitmap(soft);
-                    setGlass(dock);
+                    rebuildGlass();
                 }
             });
         });
@@ -746,7 +853,7 @@ public class HomeActivity extends Activity
         }
         bgArt.setImageBitmap(set[0]);
         if (set[1] != null) bgFrost.setImageBitmap(set[1]);
-        if (set[2] != null) setGlass(set[2]);
+        if (set[2] != null) rebuildGlass();
         bgArt.animate().alpha(1f).setStartDelay(0).setDuration(450).withEndAction(() -> {
             bgSharp.setImageBitmap(wallpaper);
             bgSharp.setVisibility(View.INVISIBLE);
@@ -770,6 +877,21 @@ public class HomeActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (homeSettings.isOpen()) {
+            if (homeSettings.handleKeyEvent(e)) return true;
+            int code = e.getKeyCode();
+            int dir = direction(code);
+            if (dir != 0) {
+                View cur = getCurrentFocus();
+                if (cur != null && isInside(cur, homeSettings)) {
+                    View next = cur.focusSearch(dir);
+                    if (next != null && isInside(next, homeSettings)) next.requestFocus();
+                }
+                return true;  // the overlay owns navigation; the home screen never reacts
+            }
+            // OK/ENTER/input keys: let the view hierarchy handle them (row onClick, EditText).
+            return false;
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && fx != null) {
             int code = e.getKeyCode();
             if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) fx.select();
@@ -905,7 +1027,8 @@ public class HomeActivity extends Activity
 
     @Override
     public void onBackPressed() {
-        if (weatherPanel.isOpen()) weatherPanel.hide();
+        if (homeSettings.isOpen()) homeSettings.close();
+        else if (weatherPanel.isOpen()) weatherPanel.hide();
         else if (appMenu.isOpen()) appMenu.hide();
         else if (menu.isOpen()) menu.hide(true);
         else if (dropdown.isOpen()) dropdown.hide();
@@ -930,7 +1053,7 @@ public class HomeActivity extends Activity
             android.graphics.Canvas c = new android.graphics.Canvas(b);
             c.scale(w / (float) root.getWidth(), h / (float) root.getHeight());
             root.draw(c);
-            Art.blurInPlace(b, 4, 3);
+            if (!GlassConfig.lighterMode()) Art.blurInPlace(b, 4, 3);
             return b;
         } catch (Exception e) {
             return null;
@@ -945,7 +1068,12 @@ public class HomeActivity extends Activity
 
     @Override
     public void showHomeScreenSettings() {
-        showSettings();
+        openHomeSettings();
+    }
+
+    private void openHomeSettings() {
+        setMainFocus(false);
+        homeSettings.open(snapshotBlurred());
     }
 
     // ---- Control Center ------------------------------------------------------------------
@@ -1097,6 +1225,7 @@ public class HomeActivity extends Activity
     /** Home: the home screen itself — wallpaper, Art Mode, hidden apps, layout. */
     private void buildHome(Dropdown d) {
         d.header(R.drawable.ic_home, "Home Screen", null);
+        d.row(R.drawable.ic_sparkles, "Home Settings…", null, then(this::openHomeSettings));
         d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::showWallpapers));
         d.row(R.drawable.ic_photo, "Wallpaper Style", clearStyle() ? "Clear" : "Soft", then(this::showWallpaperStyle));
         d.row(R.drawable.ic_timer, "Rotate Wallpapers", rotationStatus(),
@@ -1229,36 +1358,6 @@ public class HomeActivity extends Activity
         }
         getSystemService(android.app.ActivityManager.class).killBackgroundProcesses(e.pkg);
         Toast.makeText(this, e.label + " closed", Toast.LENGTH_SHORT).show();
-    }
-
-    private void showSettings() {
-        Set<String> hidden = repo.hidden();
-        String[] items = {
-                "Wallpaper: " + prefs.getString("wallpaper", "Coast"),
-                "Navigation Sounds: " + (fx.isEnabled() ? "On" : "Off"),
-                "Hidden Apps (" + hiddenEntries(hidden).size() + ")",
-                "Reset Home Screen Layout",
-                "System Settings"};
-        openMenu("Home Screen", "Halo Home", items, i -> {
-            switch (i) {
-                case 0: showWallpapers(); break;
-                case 1:
-                    boolean next = !fx.isEnabled();
-                    fx.setEnabled(next);
-                    if (next) fx.select();
-                    Toast.makeText(this, "Navigation Sounds " + (next ? "On" : "Off"), Toast.LENGTH_SHORT).show();
-                    break;
-                case 2: showHidden(); break;
-                case 3:
-                    repo.reset();
-                    focused = null;
-                    reload();
-                    break;
-                case 4:
-                    Actions.settings(this);
-                    break;
-            }
-        });
     }
 
     private void showWallpapers() {

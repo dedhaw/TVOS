@@ -54,7 +54,11 @@ final class WeatherPanel extends FrameLayout {
     void show(JSONObject f, String city, Bitmap behind, Runnable onClose) {
         this.onClose = onClose;
         card.removeAllViews();
-        card.setBackground(new FrostDrawable(card, behind, Ui.dp(RADIUS), 0x8C3A3A3E, 0x992C2C30, 0x40FFFFFF));
+        int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        card.setBackground(new FrostDrawable(card, snap, Ui.dp(RADIUS),
+                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
         try {
             build(f, city);
         } catch (Exception e) {
@@ -101,8 +105,8 @@ final class WeatherPanel extends FrameLayout {
         cond.setText(Weather.conditionFor(code, day));
         left.addView(cond, lp(0, 4));
         TextView hl = text(10, 520, 0xA6FFFFFF);
-        hl.setText("H:" + Math.round(daily.getJSONArray("temperature_2m_max").getDouble(0)) + "°  L:"
-                + Math.round(daily.getJSONArray("temperature_2m_min").getDouble(0)) + "°");
+        hl.setText("H:" + Weather.formatTemp(c, daily.getJSONArray("temperature_2m_max").getDouble(0)) + "  L:"
+                + Weather.formatTemp(c, daily.getJSONArray("temperature_2m_min").getDouble(0)));
         left.addView(hl, lp(0, 3));
         head.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
         ImageView big = icon(Weather.iconFor(code, day), 22);
@@ -110,7 +114,7 @@ final class WeatherPanel extends FrameLayout {
         il0.rightMargin = Ui.dp(6);
         head.addView(big, il0);
         TextView temp = text(28, 340, 0xFFFFFFFF);
-        temp.setText(Math.round(cur.getDouble("temperature_2m")) + "°");
+        temp.setText(Weather.formatTemp(c, cur.getDouble("temperature_2m")));
         head.addView(temp);
         card.addView(head);
         divider();
@@ -127,7 +131,7 @@ final class WeatherPanel extends FrameLayout {
             col.setOrientation(LinearLayout.VERTICAL);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
             TextView h = text(9.5f, 600, 0xCCFFFFFF);
-            h.setText(i == 0 ? "Now" : hourLabel(ht.getString(k)));
+            h.setText(i == 0 ? "Now" : hourLabel(ht.getString(k), c));
             col.addView(h);
             ImageView ic = icon(Weather.iconFor(hourly.getJSONArray("weather_code").getInt(k),
                     hourly.getJSONArray("is_day").getInt(k) == 1), 15);
@@ -139,7 +143,7 @@ final class WeatherPanel extends FrameLayout {
             p.setText(pop >= 30 ? pop + "%" : " ");
             col.addView(p, lp(0, 2));
             TextView t = text(11, 600, 0xFFFFFFFF);
-            t.setText(Math.round(hourly.getJSONArray("temperature_2m").getDouble(k)) + "°");
+            t.setText(Weather.formatTemp(c, hourly.getJSONArray("temperature_2m").getDouble(k)));
             col.addView(t, lp(0, 2));
             hrs.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
         }
@@ -161,7 +165,7 @@ final class WeatherPanel extends FrameLayout {
             row.addView(d, new LinearLayout.LayoutParams(Ui.dp(40), -2));
             row.addView(icon(Weather.iconFor(dc.getInt(i), true), 14), new LinearLayout.LayoutParams(Ui.dp(14), Ui.dp(14)));
             TextView l = text(10.5f, 560, 0x99FFFFFF);
-            l.setText(Math.round(lo.getDouble(i)) + "°");
+            l.setText(Weather.formatTemp(c, lo.getDouble(i)));
             l.setGravity(Gravity.END);
             row.addView(l, new LinearLayout.LayoutParams(Ui.dp(30), -2));
             Range bar = new Range(c, min, max, lo.getDouble(i), hi.getDouble(i));
@@ -170,7 +174,7 @@ final class WeatherPanel extends FrameLayout {
             bl.rightMargin = Ui.dp(8);
             row.addView(bar, bl);
             TextView h = text(10.5f, 600, 0xFFFFFFFF);
-            h.setText(Math.round(hi.getDouble(i)) + "°");
+            h.setText(Weather.formatTemp(c, hi.getDouble(i)));
             row.addView(h, new LinearLayout.LayoutParams(Ui.dp(24), -2));
             card.addView(row, new LinearLayout.LayoutParams(-1, Ui.dp(22)));
         }
@@ -179,13 +183,14 @@ final class WeatherPanel extends FrameLayout {
         // One quiet line of details.
         TextView det = text(9.5f, 520, 0xB3FFFFFF);
         det.setGravity(Gravity.CENTER_HORIZONTAL);
-        det.setText("Feels " + Math.round(cur.getDouble("apparent_temperature")) + "°  ·  Humidity "
-                + cur.getInt("relative_humidity_2m") + "%  ·  Wind " + Math.round(cur.getDouble("wind_speed_10m")) + " km/h");
+        det.setText("Feels " + Weather.formatTemp(c, cur.getDouble("apparent_temperature")) + "  ·  Humidity "
+                + cur.getInt("relative_humidity_2m") + "%  ·  Wind " + Weather.formatWind(c, cur.getDouble("wind_speed_10m")));
         card.addView(det, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private static String hourLabel(String iso) {
+    private static String hourLabel(String iso, Context c) {
         int h = Integer.parseInt(iso.substring(11, 13));
+        if (android.text.format.DateFormat.is24HourFormat(c)) return String.format(Locale.getDefault(), "%02d", h);
         return (h % 12 == 0 ? 12 : h % 12) + (h < 12 ? "AM" : "PM");
     }
 

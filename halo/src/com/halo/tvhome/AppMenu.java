@@ -66,7 +66,11 @@ final class AppMenu extends FrameLayout {
     void show(View anchor, String title, List<Item> items, Bitmap behind, Runnable onClose) {
         this.onClose = onClose;
         card.removeAllViews();
-        card.setBackground(new FrostDrawable(card, behind, Ui.dp(RADIUS), 0x8C3A3A3E, 0x992C2C30, 0x33FFFFFF));
+        int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        card.setBackground(new FrostDrawable(card, snap, Ui.dp(RADIUS),
+                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false));
 
         TextView head = text(11.5f, 600, 0x99FFFFFF);
         head.setText(title);

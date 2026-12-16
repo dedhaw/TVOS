@@ -3,6 +3,7 @@ package com.halo.tvhome;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -10,6 +11,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.TimeZone;
 
 /**
@@ -17,6 +20,34 @@ import java.util.TimeZone;
  * zone city (e.g. Australia/Melbourne → Melbourne), or the "weather_city" preference.
  */
 final class Weather {
+    /** A searchable place from Open-Meteo geocoding. */
+    static final class Place {
+        final String name, admin, country;
+        final float lat, lon;
+
+        Place(String name, String admin, String country, float lat, float lon) {
+            this.name = name;
+            this.admin = admin;
+            this.country = country;
+            this.lat = lat;
+            this.lon = lon;
+        }
+
+        String displayName() {
+            StringBuilder sb = new StringBuilder();
+            if (name != null && !name.isEmpty()) sb.append(name);
+            if (admin != null && !admin.isEmpty()) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(admin);
+            }
+            if (country != null && !country.isEmpty()) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(country);
+            }
+            return sb.toString();
+        }
+    }
+
     static final class Now {
         final int temp, code;
         final boolean day;
@@ -84,16 +115,104 @@ final class Weather {
         return city;
     }
 
-    private static final long FRESH_MS = 25 * 60 * 1000;
+    static boolean isShown(Context c) {
+        return c.getSharedPreferences("halo", 0).getBoolean("weather_show", true);
+    }
+
+    static void setShown(Context c, boolean on) {
+        c.getSharedPreferences("halo", 0).edit().putBoolean("weather_show", on).apply();
+    }
+
+    static boolean isFahrenheit(Context c) {
+        return c.getSharedPreferences("halo", 0).getBoolean("weather_unit_f", false);
+    }
+
+    static void setFahrenheit(Context c, boolean f) {
+        c.getSharedPreferences("halo", 0).edit().putBoolean("weather_unit_f", f).apply();
+    }
+
+    static int intervalMinutes(Context c) {
+        int mins = c.getSharedPreferences("halo", 0).getInt("weather_interval_min", 30);
+        if (mins <= 15) return 15;
+        if (mins >= 60) return 60;
+        return 30;
+    }
+
+    static void setIntervalMinutes(Context c, int mins) {
+        int clamped = mins <= 15 ? 15 : (mins >= 60 ? 60 : 30);
+        c.getSharedPreferences("halo", 0).edit().putInt("weather_interval_min", clamped).apply();
+    }
+
+    static boolean isCustomLocation(Context c) {
+        return c.getSharedPreferences("halo", 0).contains("weather_city");
+    }
+
+    static int displayTemp(Context c, double celsius) {
+        return isFahrenheit(c)
+                ? (int) Math.round(celsius * 9.0 / 5.0 + 32.0)
+                : (int) Math.round(celsius);
+    }
+
+    static String formatTemp(Context c, double celsius) {
+        return displayTemp(c, celsius) + "°";
+    }
+
+    static String formatWind(Context c, double kmh) {
+        return isFahrenheit(c)
+                ? Math.round(kmh * 0.621371) + " mph"
+                : Math.round(kmh) + " km/h";
+    }
+
+    static void setLocation(Context c, Place place) {
+        c.getSharedPreferences("halo", 0).edit()
+                .putString("weather_city", place.name)
+                .putString("wx_city", place.name)
+                .putFloat("wx_lat", place.lat)
+                .putFloat("wx_lon", place.lon)
+                .remove("wx_at")
+                .apply();
+    }
+
+    static void clearCustomLocation(Context c) {
+        c.getSharedPreferences("halo", 0).edit()
+                .remove("weather_city")
+                .remove("wx_city")
+                .remove("wx_lat")
+                .remove("wx_lon")
+                .remove("wx_at")
+                .apply();
+    }
+
+    /** Blocking; call off the main thread. Returns matching places, newest first. */
+    static List<Place> searchCities(String query) {
+        List<Place> out = new ArrayList<>();
+        try {
+            String q = URLEncoder.encode(query == null ? "" : query.trim(), "UTF-8");
+            if (q.isEmpty()) return out;
+            JSONObject g = get("https://geocoding-api.open-meteo.com/v1/search?count=6&format=json&name=" + q);
+            JSONArray results = g.optJSONArray("results");
+            if (results == null) return out;
+            for (int i = 0; i < results.length(); i++) {
+                JSONObject r = results.getJSONObject(i);
+                out.add(new Place(r.optString("name", ""), r.optString("admin1", ""),
+                        r.optString("country", ""), (float) r.optDouble("latitude", 0),
+                        (float) r.optDouble("longitude", 0)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static boolean fresh(Context c) {
+        int mins = intervalMinutes(c);
+        return System.currentTimeMillis() - c.getSharedPreferences("halo", 0).getLong("wx_at", 0)
+                < (mins - 2) * 60_000L;
+    }
 
     static Now cached(Context c) {
         SharedPreferences p = c.getSharedPreferences("halo", 0);
         if (!p.contains("wx_temp")) return null;
         return new Now(p.getInt("wx_temp", 0), p.getInt("wx_code", 0), p.getBoolean("wx_day", true));
-    }
-
-    static boolean fresh(Context c) {
-        return System.currentTimeMillis() - c.getSharedPreferences("halo", 0).getLong("wx_at", 0) < FRESH_MS;
     }
 
     /** Blocking; call off the main thread. Returns null on any failure. */
