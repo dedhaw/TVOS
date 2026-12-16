@@ -10,6 +10,7 @@ final class AppEntry {
     final Intent intent;
     Bitmap art;
     Bitmap blur;
+    Bitmap glassArt;
 
     AppEntry(String key, String pkg, String label, Intent intent) {
         this.key = key;

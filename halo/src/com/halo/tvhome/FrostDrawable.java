@@ -26,16 +26,31 @@ final class FrostDrawable extends Drawable {
     private final Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lip = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final BitmapShader shader;
     private final float scale;
     private final float radius;
     private final int washTop, washBottom;
     private int rimColor;
+    private int rimTopLeft = 0x40FFFFFF;
+    private int rimMid = 0x20FFFFFF;
+    private int rimBottomRight = 0x30FFFFFF;
+    private boolean clearPill;
     private final Matrix m = new Matrix();
     private final RectF r = new RectF();
     private final int[] loc = new int[2];
 
     FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom, int rimColor) {
+        this(host, snapshot, radius, washTop, washBottom, rimColor, rimColor, rimColor, false);
+    }
+
+    /**
+     * Liquid Glass variant: directional beveled rim (bright top-left → soft mid → bottom-right
+     * caustic catchlight) and a 160° diagonal specular sheen. clearPill gives crisp crystal
+     * glass for top-bar pills; panels keep deep legible frost.
+     */
+    FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom,
+                  int rimTopLeft, int rimMid, int rimBottomRight, boolean clearPill) {
         this.host = host;
         this.radius = radius;
         this.washTop = washTop;
@@ -45,17 +60,28 @@ final class FrostDrawable extends Drawable {
         scale = snapshot == null ? 1f
                 : host.getResources().getDisplayMetrics().widthPixels / (float) snapshot.getWidth();
         frost.setShader(shader);
+        this.rimTopLeft = rimTopLeft;
+        this.rimMid = rimMid;
+        this.rimBottomRight = rimBottomRight;
+        this.rimColor = rimTopLeft;  // legacy path compatibility
+        this.clearPill = clearPill;
         rim.setStyle(Paint.Style.STROKE);
         rim.setStrokeWidth(Math.max(1, Ui.dp(1f)));
-        rim.setColor(rimColor);
-        this.rimColor = rimColor;
+        sheen.setStyle(Paint.Style.FILL);
     }
 
     @Override
     protected void onBoundsChange(Rect b) {
         wash.setShader(new LinearGradient(0, b.top, 0, b.bottom, washTop, washBottom, Shader.TileMode.CLAMP));
-        sheen.setShader(new LinearGradient(0, b.top, 0, b.top + b.height() * 0.4f,
-                0x1FFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        // 160° diagonal specular sheen: top-left catchlight, clear center, subtle bottom-right bounce.
+        float w = b.width(), h = b.height();
+        sheen.setShader(new LinearGradient(0, 0, w * 0.35f, h,
+                new int[] {clearPill ? 0x38FFFFFF : 0x30FFFFFF, 0x0AFFFFFF, 0x04FFFFFF, 0x14FFFFFF},
+                new float[] {0f, 0.38f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+        // Directional beveled rim: bright top-left → soft sides → bottom-right caustic catchlight.
+        rim.setShader(new LinearGradient(0, 0, w * 0.45f, h,
+                new int[] {rimTopLeft, rimMid, rimBottomRight},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
     }
 
     @Override
@@ -73,10 +99,20 @@ final class FrostDrawable extends Drawable {
         }
         c.drawRoundRect(r, radius, radius, wash);
         c.drawRoundRect(r, radius, radius, sheen);
-        if (rimColor != 0) {
+        if (rimColor != 0 || rimTopLeft != 0) {
             float in = rim.getStrokeWidth() / 2;
             r.inset(in, in);
             c.drawRoundRect(r, radius - in, radius - in, rim);
+            // Subtle upper specular lip highlight along the top edge (curved glass thickness).
+            if (clearPill) {
+                lip.setStyle(Paint.Style.STROKE);
+                lip.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
+                lip.setColor(0x66FFFFFF);
+                float lipIn = lip.getStrokeWidth() / 2;
+                r.set(getBounds());
+                r.inset(lipIn, lipIn + Ui.dp(1f));
+                c.drawRoundRect(r, radius - lipIn, radius - lipIn, lip);
+            }
         }
     }
 
@@ -88,7 +124,7 @@ final class FrostDrawable extends Drawable {
         frost.setAlpha(a);
         wash.setAlpha(a);
         sheen.setAlpha(a);
-        rim.setAlpha(Math.round(Color.alpha(rimColor) * a / 255f));
+        rim.setAlpha(a);
         invalidateSelf();
     }
 

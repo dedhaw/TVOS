@@ -3,6 +3,8 @@ package com.halo.tvhome;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BlurMaskFilter;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -142,10 +144,136 @@ final class Art {
 
     /** Frost for the dock glass: blurred more than the backdrop, less than the scrolled grid. */
     static Bitmap dockBlur(Bitmap src) {
-        Bitmap s = Bitmap.createScaledBitmap(src, 192, 108, true);
+        return dockBlur(src, 3);
+    }
+
+    /** Frost for the dock glass, scaled and saturated per the Liquid Glass clarity step. */
+    static Bitmap dockBlur(Bitmap src, int clarity) {
+        int step = Math.max(1, Math.min(5, clarity));
+        int w = new int[] {128, 160, 224, 320, 480}[step - 1];
+        int h = new int[] {72, 90, 126, 180, 270}[step - 1];
+        int passes = new int[] {4, 3, 2, 2, 1}[step - 1];
+        Bitmap s = Bitmap.createScaledBitmap(src, w, h, true);
         if (s == src || !s.isMutable()) s = s.copy(Bitmap.Config.ARGB_8888, true);
-        blurInPlace(s, 3, 3);
-        return s;
+        blurInPlace(s, 3, passes);
+        Bitmap out = saturateAndLift(s, GlassConfig.saturation(step), GlassConfig.brightness(step));
+        if (out != s && out != null) s.recycle();
+        return out != null ? out : s;
+    }
+
+    /** Saturation boost + gentle brightness lift in one ColorMatrix pass. */
+    static Bitmap saturateAndLift(Bitmap b, float saturation, float brightness) {
+        if (b == null) return null;
+        float bAdd = (brightness - 1f) * 255f;
+        ColorMatrix cm = new ColorMatrix();
+        cm.setSaturation(saturation);
+        cm.postConcat(new ColorMatrix(new float[] {
+                1, 0, 0, 0, bAdd,
+                0, 1, 0, 0, bAdd,
+                0, 0, 1, 0, bAdd,
+                0, 0, 0, 1, 0}));
+        Bitmap out = b.copy(Bitmap.Config.ARGB_8888, true);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint();
+        p.setColorFilter(new ColorMatrixColorFilter(cm));
+        c.drawBitmap(b, 0, 0, p);
+        return out;
+    }
+
+    /**
+     * Optical rim lens refraction around the dock's rounded corners: pixels in the rim band
+     * sample inward along the outward surface normal with quadratic lens curvature, bending
+     * the backdrop realistically around the glass edge. Baked once off the main thread.
+     */
+    static Bitmap refractDock(Bitmap backdropScreen, int left, int top, int width, int height,
+                              float radiusPx, int clarity) {
+        if (backdropScreen == null || width <= 0 || height <= 0) return null;
+        Bitmap region = Bitmap.createBitmap(backdropScreen, left, top, width, height);
+        int w = Math.max(2, width / 2), h = Math.max(2, height / 2);
+        Bitmap half = Bitmap.createScaledBitmap(region, w, h, true);
+        if (region != half) region.recycle();
+        int[] px = new int[w * h];
+        half.getPixels(px, 0, w, 0, 0, w, h);
+        int[] out = new int[w * h];
+        float rad = radiusPx / 2f;
+        float band = Ui.dp(22) / 2f;
+        float lensScale = Ui.dp(14) / 2f;
+        int step = Math.max(1, Math.min(5, clarity));
+        float kScale = 0.6f + 0.4f * (step / 5f);
+        float hw = w / 2f - 0.5f, hh = h / 2f - 0.5f;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                out[y * w + x] = px[y * w + x];
+                float pxr = x - hw, pyr = y - hh;
+                float d = sdRoundRect(pxr, pyr, hw, hh, rad);
+                if (Math.abs(d) < band) {
+                    float dx = sdRoundRect(pxr + 1f, pyr, hw, hh, rad) - d;
+                    float dy = sdRoundRect(pxr, pyr + 1f, hw, hh, rad) - d;
+                    float len = (float) Math.sqrt(dx * dx + dy * dy);
+                    if (len > 0.001f) {
+                        float nx = dx / len, ny = dy / len;
+                        float t = (1f - Math.abs(d) / band) * kScale;
+                        float lens = lensScale * t * t;
+                        int ix = (int) (x - nx * lens);
+                        int iy = (int) (y - ny * lens);
+                        if (ix >= 0 && ix < w && iy >= 0 && iy < h) {
+                            out[y * w + x] = px[iy * w + ix];
+                        }
+                    }
+                }
+            }
+        }
+        half.setPixels(out, 0, w, 0, 0, w, h);
+        return half;
+    }
+
+    private static float sdRoundRect(float px, float py, float hw, float hh, float r) {
+        float qx = Math.abs(px) - (hw - r);
+        float qy = Math.abs(py) - (hh - r);
+        float ax = Math.max(qx, 0f), ay = Math.max(qy, 0f);
+        return (float) (Math.sqrt(ax * ax + ay * ay) + Math.min(Math.max(qx, qy), 0f) - r);
+    }
+
+    /**
+     * Clear/monochrome frosted glass tile: grayscale + luminance boost + translucent dark glass
+     * wash + diagonal specular sheen + beveled rim, baked once per app icon.
+     */
+    static Bitmap glassTile(Bitmap src, float radius) {
+        if (src == null) return null;
+        Bitmap out = src.copy(Bitmap.Config.ARGB_8888, true);
+        ColorMatrix cm = new ColorMatrix();
+        cm.setSaturation(0f);
+        cm.postConcat(new ColorMatrix(new float[] {
+                1.12f, 0, 0, 0, 0,
+                0, 1.12f, 0, 0, 0,
+                0, 0, 1.12f, 0, 0,
+                0, 0, 0, 1, 0}));
+        Canvas c = new Canvas(out);
+        Paint p = new Paint();
+        p.setColorFilter(new ColorMatrixColorFilter(cm));
+        c.drawBitmap(src, 0, 0, p);
+        // Translucent dark glass wash
+        p.setColorFilter(null);
+        p.setAlpha(110);
+        p.setColor(0xFF16161E);
+        c.drawRoundRect(0, 0, out.getWidth(), out.getHeight(), radius, radius, p);
+        // Diagonal specular sheen (top-left catchlight)
+        p.setAlpha(255);
+        p.setColor(0xFFFFFFFF);
+        p.setShader(new LinearGradient(0, 0, out.getWidth() * 0.55f, out.getHeight(),
+                new int[] {0x59FFFFFF, 0x0AFFFFFF, 0x00000000}, new float[] {0f, 0.45f, 1f},
+                Shader.TileMode.CLAMP));
+        c.drawRoundRect(0, 0, out.getWidth(), out.getHeight(), radius, radius, p);
+        // Beveled rim
+        p.setShader(new LinearGradient(0, 0, out.getWidth() * 0.45f, out.getHeight(),
+                new int[] {0xBFFFFFFF, 0x2EFFFFFF, 0x59FFFFFF}, new float[] {0f, 0.55f, 1f},
+                Shader.TileMode.CLAMP));
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, Ui.dp(1f)));
+        c.drawRoundRect(p.getStrokeWidth() / 2f, p.getStrokeWidth() / 2f,
+                out.getWidth() - p.getStrokeWidth() / 2f, out.getHeight() - p.getStrokeWidth() / 2f,
+                radius, radius, p);
+        return out;
     }
 
     /** Darkens a mutable bitmap in place with a flat overlay. */

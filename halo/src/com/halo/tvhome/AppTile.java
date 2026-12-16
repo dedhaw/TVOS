@@ -26,6 +26,7 @@ final class AppTile extends View {
     boolean showLabel = true;
 
     private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private final Paint bmpFocus = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focusEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gloss = new Paint();
@@ -69,13 +70,30 @@ final class AppTile extends View {
         gloss.setShader(new RadialGradient(0, 0, w * 0.85f,
                 new int[] {0x5CFFFFFF, 0x1FFFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
                 Shader.TileMode.CLAMP));
-        edge.setShader(new LinearGradient(0, 0, 0, h,
-                new int[] {0x66FFFFFF, 0x22FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
+        edge.setShader(new LinearGradient(0, 0, w * 0.45f, h,
+                new int[] {0x73FFFFFF, 0x26FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
-        focusEdge.setShader(new LinearGradient(0, 0, 0, h,
-                new int[] {0xA8FFFFFF, 0x33FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
+        focusEdge.setShader(new LinearGradient(0, 0, w * 0.45f, h,
+                new int[] {0xD9FFFFFF, 0x45FFFFFF, 0x66FFFFFF}, new float[] {0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
         placeLight(0f);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        ensureGlassArt();
+    }
+
+    void ensureGlassArt() {
+        if (GlassConfig.glassIcons() && app != null && app.art != null && app.glassArt == null) {
+            app.glassArt = Art.glassTile(app.art, radius * app.art.getWidth() / (float) Math.max(1, Ui.dp(GridPanel.TILE_W)));
+        }
+    }
+
+    void refreshGlassStyle() {
+        ensureGlassArt();
+        invalidate();
     }
 
     /** Light position for sway phase t (radians): above centre, drifting side to side. */
@@ -89,8 +107,18 @@ final class AppTile extends View {
     protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         rect.set(0, 0, w, h);
-        if (app.art != null) c.drawBitmap(app.art, null, rect, bmp);
         float g = Math.max(0f, Math.min(1f, glow));
+        if (app != null) {
+            if (GlassConfig.glassIcons() && app.glassArt != null) {
+                c.drawBitmap(app.glassArt, null, rect, bmp);
+                if (!GlassConfig.glassIconsStayGlass() && g > 0f && app.art != null) {
+                    bmpFocus.setAlpha(Math.round(255 * g));
+                    c.drawBitmap(app.art, null, rect, bmpFocus);
+                }
+            } else if (app.art != null) {
+                c.drawBitmap(app.art, null, rect, bmp);
+            }
+        }
         if (g > 0f) {
             gloss.setAlpha(Math.round(255 * g));
             c.drawRoundRect(rect, radius, radius, gloss);
@@ -119,14 +147,15 @@ final class AppTile extends View {
             setTranslationX(-dx * pull);
             setTranslationY(-dy * pull);
         }
+        boolean light = GlassConfig.lighterMode();
         animate().scaleX(gained ? GridPanel.FOCUS_SCALE : 1f).scaleY(gained ? GridPanel.FOCUS_SCALE : 1f)
                 .translationZ(gained ? Ui.dp(24) : 0).translationX(0).translationY(0)
-                .setDuration(gained ? 320 : 280).setInterpolator(Spring.FOCUS).start();
+                .setDuration(light ? 140 : (gained ? 320 : 280)).setInterpolator(Spring.FOCUS).start();
         label.animate().alpha(gained && showLabel ? 1f : 0f).translationY(gained ? Ui.dp(8) : 0)
-                .setDuration(gained ? 220 : 120).setInterpolator(EASE).start();
+                .setDuration(light ? 110 : (gained ? 220 : 120)).setInterpolator(EASE).start();
         stop(sheenAnim);
         sheenAnim = ValueAnimator.ofFloat(glow, gained ? 1f : 0f);
-        sheenAnim.setDuration(gained ? 220 : 150);
+        sheenAnim.setDuration(light ? 110 : (gained ? 220 : 150));
         sheenAnim.setInterpolator(EASE);
         sheenAnim.addUpdateListener(a -> {
             glow = (float) a.getAnimatedValue();
