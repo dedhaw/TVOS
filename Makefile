@@ -1,0 +1,84 @@
+-include .tv.env
+
+ADB_BIN ?= adb
+ADB := $(if $(ADB_SERIAL),$(ADB_BIN) -s $(ADB_SERIAL),$(ADB_BIN))
+PKG := com.halo.tvhome
+GUARD := $(PKG)/$(PKG).Guard
+OUT ?= /tmp/tvos-screen.png
+
+.DEFAULT_GOAL := help
+.PHONY: help build connect deploy font wallpaper screenshot logs clean
+
+help:
+	@echo "Halo Home (TVOS) targets:"
+	@echo "  make build                 Build halo/build/HaloHome.apk"
+	@echo "  make connect               Connect (if TV_IP is set) and verify ADB device"
+	@echo "  make deploy                Build, install, configure permissions/Guard, and launch"
+	@echo "  make font                  Push UI font via ./install-font.sh"
+	@echo "  make wallpaper FILE=<path> Push and set wallpaper via ./set-wallpaper.sh"
+	@echo "  make screenshot [OUT=...]  Capture TV screenshot to $(OUT)"
+	@echo "  make logs                  Stream HaloHome and crash logs"
+	@echo "  make clean                 Remove halo/build"
+	@echo ""
+	@echo "Optional .tv.env (git-ignored): TV_IP=<ip>  ADB_SERIAL=<serial>"
+
+build:
+	./halo/build.sh
+
+connect:
+	@if [ -n "$(TV_IP)" ]; then $(ADB_BIN) connect $(TV_IP):5555; fi
+	@state=$$($(ADB) get-state 2>/dev/null || true); \
+	if [ "$$state" != "device" ]; then \
+		echo "error: no ADB device ready (state: $${state:-none}). Connect a TV or set TV_IP in .tv.env" >&2; \
+		exit 1; \
+	fi
+	@echo "connected: $$($(ADB) get-serialno 2>/dev/null || echo device)"
+
+deploy: build connect
+	$(ADB) install -r halo/build/HaloHome.apk
+	$(ADB) shell "mkdir -p /sdcard/Android/data/$(PKG)/files/fonts"
+	$(ADB) push halo/fonts/InterVariable.ttf /sdcard/Android/data/$(PKG)/files/fonts/
+	$(ADB) shell dumpsys deviceidle whitelist +$(PKG)
+	$(ADB) shell appops set $(PKG) AUTO_START allow >/dev/null 2>&1 || true
+	$(ADB) shell appops write-settings >/dev/null 2>&1 || true
+	$(ADB) shell cmd notification allow_listener $(PKG)/$(PKG).MediaListener
+	$(ADB) shell settings put system sound_effects_enabled 0
+	@orig=$$($(ADB) shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r'); \
+	[ "$$orig" = "null" ] && orig=""; \
+	cur=$$(printf '%s' "$$orig" | tr ':' '\n' | { grep -vxF -e "$(GUARD)" -e "$(PKG)/.Guard" -e "tv.dumbtv.home/tv.dumbtv.home.Guard" -e "" || true; } | paste -sd: -); \
+	if [ -n "$$cur" ]; then cur="$$cur:$(GUARD)"; else cur="$(GUARD)"; fi; \
+	$(ADB) shell settings put secure accessibility_enabled 0; \
+	$(ADB) shell settings put secure enabled_accessibility_services '""'; \
+	sleep 1; \
+	$(ADB) shell settings put secure enabled_accessibility_services "$$cur"; \
+	$(ADB) shell settings put secure accessibility_enabled 1
+	@bound=0; \
+	for i in 1 2 3 4 5 6 7 8 9 10; do \
+		if $(ADB) shell dumpsys accessibility 2>/dev/null | grep -q -E "Service\[label=(Halo home button|$(PKG)\.Guard),"; then \
+			bound=1; break; \
+		fi; \
+		sleep 1; \
+	done; \
+	if [ "$$bound" != "1" ]; then \
+		echo "error: Halo home button accessibility service did not bind" >&2; \
+		exit 1; \
+	fi; \
+	echo "verified: Halo home button is bound"
+	$(ADB) shell am start -n $(PKG)/.HomeActivity
+
+font: connect
+	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./install-font.sh
+
+wallpaper: connect
+	@test -n "$(FILE)" || { echo "usage: make wallpaper FILE=<path>" >&2; exit 1; }
+	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./set-wallpaper.sh "$(FILE)"
+
+screenshot: connect
+	@$(ADB) exec-out screencap -p | python3 -c 'import sys; d = sys.stdin.buffer.read(); i = d.find(b"\x89PNG\r\n\x1a\n"); sys.exit("error: no PNG header in screencap output") if i < 0 else open(sys.argv[1], "wb").write(d[i:])' "$(OUT)"
+	@echo "saved $(OUT)"
+
+logs: connect
+	$(ADB) logcat -s AndroidRuntime:E HaloHome:D
+
+clean:
+	rm -rf halo/build

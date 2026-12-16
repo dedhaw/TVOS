@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="guard_description">Sends the HOME button to Halo Home on Fire OS.</string>
+</resources>

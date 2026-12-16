@@ -39,7 +39,10 @@ import java.util.function.IntConsumer;
 
 public class HomeActivity extends Activity
         implements ControlBar.Host, Sidebar.Host, NowPlayingCard.Listener {
+    static boolean inFront;
+
     private SharedPreferences prefs;
+    private SoundFx fx;
     private AppRepo repo;
     private final List<AppEntry> apps = new ArrayList<>();
     private final Map<String, AppTile> tiles = new HashMap<>();
@@ -102,8 +105,12 @@ public class HomeActivity extends Activity
         super.onCreate(b);
         Ui.init(this);
         prefs = getSharedPreferences("halo", MODE_PRIVATE);
+        fx = new SoundFx(this, prefs);
         repo = new AppRepo(this, prefs, Ui.dp(GridPanel.TILE_W * GridPanel.FOCUS_SCALE), Ui.dp(GridPanel.TILE_H * GridPanel.FOCUS_SCALE));
         buildViews();
+        getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+            if (oldFocus != null && newFocus != null && oldFocus != newFocus && fx != null) fx.focus();
+        });
         takeWallpaperExtra(getIntent());
         applyWallpaper(prefs.getString("wallpaper", "Coast"));
         reload();
@@ -125,6 +132,7 @@ public class HomeActivity extends Activity
     protected void onDestroy() {
         unregisterReceiver(packages);
         unregisterReceiver(ticks);
+        if (fx != null) fx.release();
         super.onDestroy();
     }
 
@@ -147,9 +155,24 @@ public class HomeActivity extends Activity
     @Override
     protected void onResume() {
         super.onResume();
+        inFront = true;
+        Guard.arrived(this);
+        Filter.wake(this);
         updateClock();
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
         if (dirty) reload();
+    }
+
+    @Override
+    protected void onPause() {
+        inFront = false;
+        super.onPause();
+    }
+
+    @Override
+    public void onEnterAnimationComplete() {
+        super.onEnterAnimationComplete();
+        Guard.shown();
     }
 
     @Override
@@ -377,7 +400,7 @@ public class HomeActivity extends Activity
     }
 
     private String profileName() {
-        return prefs.getString("profile_name", "Areen Yapa");
+        return prefs.getString("profile_name", "Dev");
     }
 
     private String deviceName() {
@@ -565,8 +588,16 @@ public class HomeActivity extends Activity
     @Override
     public void launchApp(AppEntry e) {
         lastLaunched = e.pkg;
+        if ("com.amazon.tv.launcher".equals(e.pkg)) Guard.pause();
+        Intent intent = e.intent;
+        if ("com.amazon.venezia".equals(e.pkg)) {
+            Intent store = new Intent(Intent.ACTION_MAIN)
+                    .setClassName("com.amazon.venezia", "com.amazon.venezia.ade.ADEHomeActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            if (store.resolveActivity(getPackageManager()) != null) intent = store;
+        }
         try {
-            startActivity(e.intent);
+            startActivity(intent);
         } catch (Exception ex) {
             Toast.makeText(this, "Couldn't open " + e.label, Toast.LENGTH_SHORT).show();
         }
@@ -716,6 +747,11 @@ public class HomeActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && fx != null) {
+            int code = e.getKeyCode();
+            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) fx.select();
+            else if (code == KeyEvent.KEYCODE_BACK) fx.back();
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN && nowPlaying.poke()) return true;
         if (moving != null) {
             if (e.getAction() == KeyEvent.ACTION_DOWN) {
@@ -791,6 +827,14 @@ public class HomeActivity extends Activity
             int dir = direction(e.getKeyCode());
             View cur = getCurrentFocus();
             if (dir != 0 && cur != null) {
+                if (!sidebar.isOpen() && !dropdown.isOpen() && !weatherPanel.isOpen()
+                        && dir == View.FOCUS_RIGHT && cur instanceof AppTile) {
+                    int idx = grid.tiles.indexOf(cur);
+                    if (idx >= 0 && (idx + 1) % GridPanel.COLS == 0 && idx + 1 < grid.tiles.size()) {
+                        grid.tiles.get(idx + 1).requestFocus();
+                        return true;
+                    }
+                }
                 View next = cur.focusSearch(dir);
                 // Left at the grid's edge opens the sidebar; it must not hop up to the weather pill.
                 if (next == null || (dir == View.FOCUS_LEFT && next == weather && cur != weather)
@@ -809,6 +853,7 @@ public class HomeActivity extends Activity
                         return true;
                     }
                     if (cur instanceof AppTile) {
+                        if (fx != null) fx.edge();
                         ((AppTile) cur).nudge(dir == View.FOCUS_RIGHT ? 1 : 0,
                                 dir == View.FOCUS_UP ? -1 : dir == View.FOCUS_DOWN ? 1 : 0);
                         return true;
@@ -1014,7 +1059,7 @@ public class HomeActivity extends Activity
         for (android.media.AudioDeviceInfo dev : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
             int t = dev.getType();
             if (t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                    || t == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    || t == 26 /* TYPE_BLE_HEADSET */) {
                 return String.valueOf(dev.getProductName());
             }
         }
@@ -1168,19 +1213,26 @@ public class HomeActivity extends Activity
         Set<String> hidden = repo.hidden();
         String[] items = {
                 "Wallpaper: " + prefs.getString("wallpaper", "Coast"),
+                "Navigation Sounds: " + (fx.isEnabled() ? "On" : "Off"),
                 "Hidden Apps (" + hiddenEntries(hidden).size() + ")",
                 "Reset Home Screen Layout",
                 "System Settings"};
         openMenu("Home Screen", "Halo Home", items, i -> {
             switch (i) {
                 case 0: showWallpapers(); break;
-                case 1: showHidden(); break;
-                case 2:
+                case 1:
+                    boolean next = !fx.isEnabled();
+                    fx.setEnabled(next);
+                    if (next) fx.select();
+                    Toast.makeText(this, "Navigation Sounds " + (next ? "On" : "Off"), Toast.LENGTH_SHORT).show();
+                    break;
+                case 2: showHidden(); break;
+                case 3:
                     repo.reset();
                     focused = null;
                     reload();
                     break;
-                case 3:
+                case 4:
                     Actions.settings(this);
                     break;
             }
