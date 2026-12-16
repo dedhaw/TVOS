@@ -7,7 +7,7 @@ GUARD := $(PKG)/$(PKG).Guard
 OUT ?= /tmp/tvos-screen.png
 
 .DEFAULT_GOAL := help
-.PHONY: help build connect deploy font wallpaper screenshot logs clean
+.PHONY: help build connect deploy font wallpaper video-wallpaper screenshot logs clean
 
 help:
 	@echo "Halo Home (TVOS) targets:"
@@ -16,6 +16,7 @@ help:
 	@echo "  make deploy                Build, install, configure permissions/Guard, and launch"
 	@echo "  make font                  Push UI font via ./install-font.sh"
 	@echo "  make wallpaper FILE=<path> Push and set wallpaper via ./set-wallpaper.sh"
+	@echo "  make video-wallpaper FILE=<path> [NAME=<name>]  Push and set video wallpaper via ./set-video-wallpaper.sh"
 	@echo "  make screenshot [OUT=...]  Capture TV screenshot to $(OUT)"
 	@echo "  make logs                  Stream HaloHome and crash logs"
 	@echo "  make clean                 Remove halo/build"
@@ -72,6 +73,10 @@ font: connect
 wallpaper: connect
 	@test -n "$(FILE)" || { echo "usage: make wallpaper FILE=<path>" >&2; exit 1; }
 	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./set-wallpaper.sh "$(FILE)"
+
+video-wallpaper: connect
+	@test -n "$(FILE)" || { echo "usage: make video-wallpaper FILE=<path> [NAME=<name>]" >&2; exit 1; }
+	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./set-video-wallpaper.sh "$(FILE)" $(if $(NAME),"$(NAME)")
 
 screenshot: connect
 	@$(ADB) exec-out screencap -p | python3 -c 'import sys; d = sys.stdin.buffer.read(); i = d.find(b"\x89PNG\r\n\x1a\n"); sys.exit("error: no PNG header in screencap output") if i < 0 else open(sys.argv[1], "wb").write(d[i:])' "$(OUT)"

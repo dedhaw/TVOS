@@ -9,11 +9,13 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
+import android.media.MediaMetadataRetriever;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 /**
@@ -28,9 +30,29 @@ final class Scenery {
 
     static List<String> all(Context c) {
         List<String> out = new ArrayList<>(Arrays.asList(PAINTED));
+        for (File f : videos(c)) out.add("Video: " + f.getName());
         out.addAll(Arrays.asList(Art.WALLPAPERS));
         for (File f : photos(c)) out.add("Photo: " + f.getName());
         return out;
+    }
+
+    static File[] videos(Context c) {
+        File dir = c.getExternalFilesDir("wallpapers");
+        if (dir == null) return new File[0];
+        File[] fs = dir.listFiles(f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).matches(".*\\.(mp4|mov)$"));
+        if (fs == null) return new File[0];
+        Arrays.sort(fs, (a, b) -> a.getName().compareTo(b.getName()));
+        return fs;
+    }
+
+    static File videoFile(Context c, String name) {
+        if (c == null || name == null || !name.startsWith("Video: ")) return null;
+        File dir = c.getExternalFilesDir("wallpapers");
+        if (dir == null) return null;
+        String fileName = name.substring(7);
+        if (fileName.isEmpty()) return null;
+        File f = new File(dir, fileName);
+        return f.isFile() && f.canRead() ? f : null;
     }
 
     static File[] photos(Context c) {
@@ -43,16 +65,54 @@ final class Scenery {
     }
 
     static Bitmap load(Context c, String name) {
-        if (name.startsWith("Photo: ")) {
+        if (name != null && name.startsWith("Video: ")) {
+            Bitmap b = videoFrame(c, name);
+            return b != null ? b : Art.wallpaper("Midnight", W, H);
+        }
+        if (name != null && name.startsWith("Photo: ")) {
             Bitmap b = photo(c, name.substring(7));
             if (b != null) return b;
             name = "Coast";
         }
+        if (name == null) return Art.wallpaper("Midnight", W, H);
         switch (name) {
             case "Coast": return coast();
             case "Alpine": return alpine();
             case "Dunes": return dunes();
             default: return Art.wallpaper(name, 1920, 1080);
+        }
+    }
+
+    private static Bitmap videoFrame(Context c, String name) {
+        File f = videoFile(c, name);
+        if (f == null) return null;
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(f.getPath());
+            Bitmap b = mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (b == null) b = mmr.getFrameAtTime(0);
+            if (b == null) return null;
+            int bw = b.getWidth(), bh = b.getHeight();
+            if (bw > W && bh > H) {
+                float scale = Math.max(W / (float) bw, H / (float) bh);
+                int tw = Math.max(1, Math.round(bw * scale));
+                int th = Math.max(1, Math.round(bh * scale));
+                if (tw != bw || th != bh) {
+                    Bitmap scaled = Bitmap.createScaledBitmap(b, tw, th, true);
+                    if (scaled != b) {
+                        b.recycle();
+                        b = scaled;
+                    }
+                }
+            }
+            return b;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            try {
+                mmr.release();
+            } catch (Exception ignored) {
+            }
         }
     }
 
