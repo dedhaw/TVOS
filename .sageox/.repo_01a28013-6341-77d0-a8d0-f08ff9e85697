@@ -1,0 +1,27 @@
+{
+  "repo_id": "repo_01a28013-6341-77d0-a8d0-f08ff9e85697",
+  "type": "git",
+  "init_at": "2026-12-16T18:18:04Z",
+  "init_by_email": "dev@sageox.ai",
+  "init_by_name": "Dev Dhawan",
+  "repo_salt": "9cabc9993d20a82c674243c8ef340796f29ea2df",
+  "endpoint": "https://sageox.ai",
+  "fingerprint": {
+    "first_commit": "9cabc9993d20a82c674243c8ef340796f29ea2df",
+    "monthly_checkpoints": {
+      "2026-10": "9cabc9993d20a82c674243c8ef340796f29ea2df",
+      "2026-12": "2c81e074c887f71650ff7aa577b960f1b1b77c3b"
+    },
+    "ancestry_samples": [
+      "9cabc9993d20a82c674243c8ef340796f29ea2df",
+      "aef90f52864b12e88e9a4ef75bb4e9788f542b93",
+      "e8b6d19179a3617299926dd2148bc81df35fba6e",
+      "899b08312bbe7dc433948dfc0116fabfb62f3c5b",
+      "fbaa91a5dc25a7d37146dc9c710ae7fa0328c53b"
+    ],
+    "remote_hashes": [
+      "sha256:1101627ac92deca3c9bb724e85b5250092dc018f25dba29053cb6581c8028657",
+      "sha256:4c665f320ed9747a837fa7c2277333690181320fdc5602120e5517c9da55f64d"
+    ]
+  }
+}

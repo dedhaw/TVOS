@@ -1,3 +1,6 @@
+<!-- ox:prime-check -->
+Run `ox agent prime` at session start to load SageOx team context — it's fine to read the user's request first.
+
 # AGENTS.md
 
 Instructions for coding agents working on this fork (`dedhaw/TVOS`) of **Halo Home** — an Apple tvOS-inspired home screen ported to **Fire OS 7 (Android 9, SDK 28)** and Android TV / Google TV.
@@ -98,3 +101,29 @@ Default to **fleets of smaller, cheaper agents running in parallel** (`run_workf
    - Main agent fixes any review findings and rebuilds before touching the TV.
 4. **Wave 3 — Live TV deployment (strictly serialized):**
    - Live ADB steps (`make deploy`, `make screenshot`, `logcat` checks, wallpaper pushes) MUST run sequentially against the single television — never parallelize ADB writes or reboots.
+
+<!-- ox:prime --> Run SageOx `ox agent prime` on session start, after compaction, or clear. (DO NOT REMOVE)
+
+<!-- ox:prime:amp:start -->
+## SageOx Team Context
+
+This project uses [SageOx](https://sageox.ai) for team context. Run the following command at the start of every session to load team knowledge:
+
+```bash
+ox agent prime
+```
+
+This provides architectural decisions, coding conventions, and session history from your team.
+<!-- ox:prime:amp:end -->
+
+<!-- ox:prime:pi:start -->
+## SageOx Team Context
+
+This project uses [SageOx](https://sageox.ai) for team context. Run the following command at the start of every session to load team knowledge:
+
+```bash
+ox agent prime
+```
+
+This provides architectural decisions, coding conventions, and session history from your team.
+<!-- ox:prime:pi:end -->
