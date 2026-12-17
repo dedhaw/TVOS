@@ -1,5 +1,8 @@
 package com.halo.tvhome;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -8,6 +11,7 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -33,6 +37,8 @@ final class WeatherPanel extends FrameLayout {
 
     private final LinearLayout card;
     private Runnable onClose;
+    private ValueAnimator panelAnim;
+    private boolean open;
 
     WeatherPanel(Context c) {
         super(c);
@@ -48,6 +54,13 @@ final class WeatherPanel extends FrameLayout {
         });
         card.setElevation(Ui.dp(20));
         card.setFocusable(true);  // holds focus so Back/Down close it
+        card.setOnClickListener(v -> {
+            Drawable bg = card.getBackground();
+            if (bg instanceof FrostDrawable) {
+                ((FrostDrawable) bg).triggerGlow(0.5f, 0.5f);
+            }
+        });
+        Glass.interactive(card, 1f, true);
         LayoutParams lp = new LayoutParams(Ui.dp(WIDTH), LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
         lp.topMargin = Ui.dp(28 + ControlBar.HEIGHT + 10);
         lp.leftMargin = Ui.dp(28);
@@ -56,18 +69,25 @@ final class WeatherPanel extends FrameLayout {
     }
 
     boolean isOpen() {
-        return getVisibility() == VISIBLE;
+        return open;
     }
 
     void show(JSONObject f, String city, Bitmap behind, Runnable onClose) {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        releaseCardFrost();
         this.onClose = onClose;
+        this.open = true;
         card.removeAllViews();
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        GlassOptics cardOptics = GlassOptics.card(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(card, snap, Ui.dp(RADIUS),
                 GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
-        if (snap != null) fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), cardOptics);
+        if (snap != null) fd.bakeRefractionAsync(snap, cardOptics);
         card.setBackground(fd);
         try {
             build(f, city);
@@ -78,21 +98,105 @@ final class WeatherPanel extends FrameLayout {
             card.addView(t);
         }
         setVisibility(VISIBLE);
-        card.setPivotX(Ui.dp(24));
-        card.setPivotY(0);
-        card.setAlpha(0f);
-        card.setScaleX(0.92f);
-        card.setScaleY(0.92f);
-        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(340).setInterpolator(Spring.PANEL).start();
-        post(card::requestFocus);
+        setPivotX(Ui.dp(28 + 24));
+        setPivotY(Ui.dp(28 + ControlBar.HEIGHT + 10));
+        setAlpha(0f);
+        setScaleX(0.92f);
+        setScaleY(0.92f);
+        final ValueAnimator openAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = openAnim;
+        openAnim.setDuration(360);
+        openAnim.setInterpolator(Spring.LIQUID_OPEN);
+        openAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            setAlpha(Math.max(0f, Math.min(1f, t)));
+            float s = 0.92f + 0.08f * t;
+            setScaleX(s);
+            setScaleY(s);
+        });
+        openAnim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == openAnim) panelAnim = null;
+            }
+        });
+        openAnim.start();
+        post(() -> {
+            if (open) card.requestFocus();
+        });
     }
 
     void hide() {
-        if (!isOpen()) return;
-        setVisibility(GONE);
+        if (!open) return;
+        open = false;
         Runnable r = onClose;
         onClose = null;
         if (r != null) r.run();
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        if (!isAttachedToWindow() || GlassConfig.lighterMode()) {
+            finishHide();
+            return;
+        }
+        final float startAlpha = getAlpha();
+        final float startScale = getScaleX();
+        final ValueAnimator closeAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = closeAnim;
+        closeAnim.setDuration(240);
+        closeAnim.setInterpolator(Spring.LIQUID_CLOSE);
+        closeAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            setAlpha(Math.max(0f, Math.min(1f, startAlpha * (1f - t))));
+            float s = startScale + (0.92f - startScale) * t;
+            setScaleX(s);
+            setScaleY(s);
+        });
+        closeAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == closeAnim) panelAnim = null;
+                if (!cancelled && !open) {
+                    finishHide();
+                }
+            }
+        });
+        closeAnim.start();
+    }
+
+    private void finishHide() {
+        setVisibility(GONE);
+        setAlpha(1f);
+        setScaleX(1f);
+        setScaleY(1f);
+        card.removeAllViews();
+        releaseCardFrost();
+    }
+
+    private void releaseCardFrost() {
+        Drawable bg = card.getBackground();
+        card.setBackground(null);
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).releaseRefracted();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        releaseCardFrost();
+        super.onDetachedFromWindow();
     }
 
     private void build(JSONObject f, String city) throws Exception {

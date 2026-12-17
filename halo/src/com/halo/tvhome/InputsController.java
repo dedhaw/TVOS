@@ -16,6 +16,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
@@ -44,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * In-{@link HomeActivity} TV Inputs controller: full-screen live {@link TvView} preview behind
@@ -115,12 +117,22 @@ final class InputsController {
 
     private Bitmap dockFrost;
     private Bitmap dockRefracted;
+    private final AtomicInteger dockBakeGen = new AtomicInteger();
+    private int lastDockW, lastDockH;
+    private int lastRightW, lastRightH;
+    private final int[] focusLoc = new int[2];
+    private final int[] glassLoc = new int[2];
 
     private Runnable previewTuneTask;
     private final Runnable hideFullName = () -> {
         if (fullName == null) return;
         fullName.animate().cancel();
-        fullName.animate().alpha(0f).setDuration(250).setInterpolator(AppTile.EASE)
+        fullName.animate().alpha(0f).setDuration(250).setInterpolator(Spring.LIQUID_CLOSE)
+                .setUpdateListener(a -> {
+                    if (fullName != null) {
+                        fullName.setAlpha(Math.max(0f, Math.min(1f, fullName.getAlpha())));
+                    }
+                })
                 .withEndAction(() -> {
                     if (fullName != null) fullName.setVisibility(View.GONE);
                 }).start();
@@ -182,12 +194,19 @@ final class InputsController {
 
     void setGlassFrost(Bitmap dockFrost, Bitmap refracted) {
         if (destroyed) return;
+        dockBakeGen.incrementAndGet();
         this.dockFrost = dockFrost;
         this.dockRefracted = refracted;
         if (dockGlass != null) {
             dockGlass.setFrost(dockFrost);
             dockGlass.setRefracted(refracted);
             dockGlass.refreshGlass();
+        }
+        if (dockFrost != null && !dockFrost.isRecycled()) {
+            applyPillFrost(topRightPill);
+            if (refracted == null) {
+                scheduleDockGlassBake();
+            }
         }
     }
 
@@ -289,8 +308,10 @@ final class InputsController {
 
     void onDestroy() {
         destroyed = true;
+        dockBakeGen.incrementAndGet();
         exitImmediate();
         ui.removeCallbacksAndMessages(null);
+        releaseFrostBackground(topRightPill);
         if (dockGlass != null) {
             dockGlass.setFrost(null);
             dockGlass.clearRefracted();
@@ -424,6 +445,19 @@ final class InputsController {
         trlp.rightMargin = Ui.dp(28);
         topChrome.addView(topRightPill, trlp);
 
+        topRightPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int w = r - l, h = b - t;
+            if (w > 0 && h > 0 && (w != lastRightW || h != lastRightH)) {
+                boolean resized = lastRightW > 0;
+                lastRightW = w;
+                lastRightH = h;
+                if (dockFrost != null && !dockFrost.isRecycled()
+                        && (resized || !(topRightPill.getBackground() instanceof FrostDrawable))) {
+                    applyPillFrost(topRightPill);
+                }
+            }
+        });
+
         overlayRoot.addView(topChrome, new FrameLayout.LayoutParams(MATCH, WRAP));
     }
 
@@ -517,6 +551,17 @@ final class InputsController {
         dockScroll.addView(dockRow, new FrameLayout.LayoutParams(WRAP, WRAP));
         dockWrap.addView(dockScroll, new FrameLayout.LayoutParams(WRAP, WRAP));
 
+        dockGlass.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int w = r - l, h = b - t;
+            if (w > 0 && h > 0 && (w != lastDockW || h != lastDockH)) {
+                lastDockW = w;
+                lastDockH = h;
+                if (dockRefracted == null) {
+                    scheduleDockGlassBake();
+                }
+            }
+        });
+
         dockSection.addView(dockWrap, new LinearLayout.LayoutParams(WRAP, WRAP));
 
         FrameLayout.LayoutParams dslp = new FrameLayout.LayoutParams(
@@ -553,8 +598,32 @@ final class InputsController {
 
     private void onCardFocusChanged(int index, boolean focused) {
         if (!active || exiting || index < 0 || index >= cards.size()) return;
-        CardHolder holder = cards.get(index);
+        final CardHolder holder = cards.get(index);
         holder.card.setFocusedState(focused);
+
+        if (dockGlass != null) {
+            if (focused) {
+                if (holder.card.getWidth() > 0 && holder.card.getHeight() > 0) {
+                    holder.card.getLocationOnScreen(focusLoc);
+                    float fx = focusLoc[0] + holder.card.getWidth() * 0.5f * holder.card.getScaleX();
+                    float fy = focusLoc[1] + holder.card.getHeight() * 0.5f * holder.card.getScaleY();
+                    dockGlass.setFocusLight(fx, fy);
+                } else {
+                    holder.card.post(() -> {
+                        if (!destroyed && active && !exiting && holder.card.hasFocus()
+                                && dockGlass != null && holder.card.getWidth() > 0
+                                && holder.card.getHeight() > 0) {
+                            holder.card.getLocationOnScreen(focusLoc);
+                            float fx = focusLoc[0] + holder.card.getWidth() * 0.5f * holder.card.getScaleX();
+                            float fy = focusLoc[1] + holder.card.getHeight() * 0.5f * holder.card.getScaleY();
+                            dockGlass.setFocusLight(fx, fy);
+                        }
+                    });
+                }
+            } else {
+                dockGlass.clearFocusLight();
+            }
+        }
 
         if (!focused) return;
 
@@ -579,6 +648,17 @@ final class InputsController {
 
     private void onCardClicked(int index) {
         if (!active || exiting || index < 0 || index >= entries.size()) return;
+        if (index < cards.size()) {
+            View card = cards.get(index).card;
+            GlassSpring.WobbleController ctrl = GlassSpring.WobbleController.get(card);
+            if (ctrl != null) ctrl.pulsePress();
+            if (dockGlass != null && card.getWidth() > 0 && card.getHeight() > 0) {
+                card.getLocationOnScreen(focusLoc);
+                float cx = focusLoc[0] + card.getWidth() * 0.5f * card.getScaleX();
+                float cy = focusLoc[1] + card.getHeight() * 0.5f * card.getScaleY();
+                dockGlass.pulsePress(cx, cy);
+            }
+        }
         if (fx != null) fx.select();
         cancelPreviewTune();
 
@@ -710,7 +790,9 @@ final class InputsController {
                 .alpha(1f)
                 .translationY(0f)
                 .setDuration(360)
-                .setInterpolator(Spring.PANEL)
+                .setInterpolator(Spring.LIQUID_OPEN)
+                .setUpdateListener(a -> topChrome.setAlpha(
+                        Math.max(0f, Math.min(1f, topChrome.getAlpha()))))
                 .start();
 
         dockSection.animate().cancel();
@@ -721,8 +803,11 @@ final class InputsController {
                 .alpha(1f)
                 .translationY(0f)
                 .setDuration(380)
-                .setInterpolator(Spring.PANEL)
-                .setUpdateListener(a -> dockGlass.invalidate())
+                .setInterpolator(Spring.LIQUID_OPEN)
+                .setUpdateListener(a -> {
+                    dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                    dockGlass.invalidate();
+                })
                 .start();
     }
 
@@ -731,6 +816,7 @@ final class InputsController {
         Inputs.Entry chosen = entries.get(index);
         fullscreen = true;
         quickSwitcherOpen = false;
+        if (dockGlass != null) dockGlass.clearFocusLight();
         dockRow.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         host.onInputsModeChanged(true, true);
 
@@ -739,8 +825,11 @@ final class InputsController {
                 .alpha(0f)
                 .translationY(Ui.dp(44))
                 .setDuration(280)
-                .setInterpolator(AppTile.EASE)
-                .setUpdateListener(a -> dockGlass.invalidate())
+                .setInterpolator(Spring.LIQUID_CLOSE)
+                .setUpdateListener(a -> {
+                    dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                    dockGlass.invalidate();
+                })
                 .withEndAction(() -> {
                     if (fullscreen && !quickSwitcherOpen) {
                         dockSection.setVisibility(View.GONE);
@@ -754,7 +843,9 @@ final class InputsController {
                 .alpha(0f)
                 .translationY(-Ui.dp(16))
                 .setDuration(220)
-                .setInterpolator(AppTile.EASE)
+                .setInterpolator(Spring.LIQUID_CLOSE)
+                .setUpdateListener(a -> topChrome.setAlpha(
+                        Math.max(0f, Math.min(1f, topChrome.getAlpha()))))
                 .withEndAction(() -> {
                     if (fullscreen) topChrome.setVisibility(View.GONE);
                 })
@@ -796,7 +887,9 @@ final class InputsController {
                 .alpha(1f)
                 .translationY(0f)
                 .setDuration(360)
-                .setInterpolator(Spring.PANEL)
+                .setInterpolator(Spring.LIQUID_OPEN)
+                .setUpdateListener(a -> topChrome.setAlpha(
+                        Math.max(0f, Math.min(1f, topChrome.getAlpha()))))
                 .start();
 
         dockSection.animate().cancel();
@@ -807,8 +900,11 @@ final class InputsController {
                 .alpha(1f)
                 .translationY(0f)
                 .setDuration(360)
-                .setInterpolator(Spring.PANEL)
-                .setUpdateListener(a -> dockGlass.invalidate())
+                .setInterpolator(Spring.LIQUID_OPEN)
+                .setUpdateListener(a -> {
+                    dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                    dockGlass.invalidate();
+                })
                 .start();
 
         int idx = activeIndex >= 0 && activeIndex < cards.size() ? activeIndex : 0;
@@ -834,8 +930,11 @@ final class InputsController {
                     .alpha(1f)
                     .translationY(0f)
                     .setDuration(340)
-                    .setInterpolator(Spring.PANEL)
-                    .setUpdateListener(a -> dockGlass.invalidate())
+                    .setInterpolator(Spring.LIQUID_OPEN)
+                    .setUpdateListener(a -> {
+                        dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                        dockGlass.invalidate();
+                    })
                     .start();
             int idx = activeIndex >= 0 && activeIndex < cards.size() ? activeIndex : 0;
             focusedIndex = idx;
@@ -845,14 +944,18 @@ final class InputsController {
                 scrollCardIntoView(card);
             }
         } else {
+            if (dockGlass != null) dockGlass.clearFocusLight();
             dockRow.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             dockSection.animate().cancel();
             dockSection.animate()
                     .alpha(0f)
                     .translationY(Ui.dp(24))
                     .setDuration(200)
-                    .setInterpolator(AppTile.EASE)
-                    .setUpdateListener(a -> dockGlass.invalidate())
+                    .setInterpolator(Spring.LIQUID_CLOSE)
+                    .setUpdateListener(a -> {
+                        dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                        dockGlass.invalidate();
+                    })
                     .withEndAction(() -> {
                         if (!quickSwitcherOpen && fullscreen) {
                             dockSection.setVisibility(View.GONE);
@@ -867,21 +970,31 @@ final class InputsController {
         ui.removeCallbacks(hideFullName);
         fullName.animate().cancel();
         if (fullName.getVisibility() == View.VISIBLE) {
-            fullName.animate().alpha(0f).setDuration(180).setInterpolator(AppTile.EASE).start();
+            fullName.animate().alpha(0f).setDuration(180).setInterpolator(Spring.LIQUID_CLOSE)
+                    .setUpdateListener(a -> fullName.setAlpha(
+                            Math.max(0f, Math.min(1f, fullName.getAlpha()))))
+                    .start();
         }
         fullStatus.setVisibility(View.GONE);
 
         topChrome.animate().cancel();
         if (topChrome.getVisibility() == View.VISIBLE) {
             topChrome.animate().alpha(0f).translationY(-Ui.dp(16)).setDuration(220)
-                    .setInterpolator(AppTile.EASE).start();
+                    .setInterpolator(Spring.LIQUID_CLOSE)
+                    .setUpdateListener(a -> topChrome.setAlpha(
+                            Math.max(0f, Math.min(1f, topChrome.getAlpha()))))
+                    .start();
         }
 
         dockSection.animate().cancel();
         if (dockSection.getVisibility() == View.VISIBLE) {
             dockSection.animate().alpha(0f).translationY(Ui.dp(44)).setDuration(260)
-                    .setInterpolator(AppTile.EASE)
-                    .setUpdateListener(a -> dockGlass.invalidate()).start();
+                    .setInterpolator(Spring.LIQUID_CLOSE)
+                    .setUpdateListener(a -> {
+                        dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                        dockGlass.invalidate();
+                    })
+                    .start();
         }
     }
 
@@ -890,6 +1003,7 @@ final class InputsController {
         fullscreen = false;
         quickSwitcherOpen = false;
         exiting = false;
+        if (dockGlass != null) dockGlass.clearFocusLight();
         cancelPreviewTune();
         ui.removeCallbacks(noSignalTask);
         ui.removeCallbacks(hideFullName);
@@ -1033,6 +1147,89 @@ final class InputsController {
             if (list.get(i).connected) return i;
         }
         return 0;
+    }
+
+    private void applyPillFrost(View pill) {
+        if (destroyed || pill == null || dockFrost == null || dockFrost.isRecycled()) return;
+        Drawable oldBg = pill.getBackground();
+        float r = Ui.dp(ControlBar.HEIGHT / 2f);
+        int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : dockFrost;
+        GlassOptics pillOptics = GlassOptics.clearPill(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
+        int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
+        int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+        FrostDrawable fd = new FrostDrawable(pill, snap, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), pillOptics);
+        if (snap != null) {
+            fd.bakeRefractionAsync(snap, pillOptics);
+        }
+        pill.setBackground(fd);
+        if (oldBg instanceof FrostDrawable) {
+            ((FrostDrawable) oldBg).releaseRefracted();
+        }
+    }
+
+    private void scheduleDockGlassBake() {
+        if (destroyed || dockGlass == null || dockFrost == null || dockFrost.isRecycled()) return;
+        if (!GlassConfig.refract() || GlassConfig.lighterMode()) return;
+        final int w = dockGlass.getWidth();
+        final int h = dockGlass.getHeight();
+        if (w <= 0 || h <= 0) return;
+
+        final int gen = dockBakeGen.incrementAndGet();
+        restingPosition(dockGlass, glassLoc);
+        final int left = glassLoc[0];
+        final int top = glassLoc[1];
+        final float radius = dockGlass.radius;
+        final Bitmap frostBmp = dockFrost;
+        final int cl = GlassConfig.clarity();
+        final boolean disp = GlassConfig.dispersion();
+        final boolean mirror = GlassConfig.rimMirror();
+
+        LiquidGlass.EXECUTOR.execute(() -> {
+            if (destroyed || gen != dockBakeGen.get() || frostBmp.isRecycled()) return;
+            Bitmap baked = null;
+            try {
+                GlassOptics dockOptics = GlassOptics.dock(cl, disp, mirror);
+                baked = LiquidGlass.bake(frostBmp, frostBmp, left, top, w, h, radius, dockOptics);
+            } catch (RuntimeException ignored) {
+                if (baked != null && !baked.isRecycled()) baked.recycle();
+                return;
+            }
+            final Bitmap result = baked;
+            if (result == null) return;
+            ui.post(() -> {
+                if (destroyed || gen != dockBakeGen.get() || dockGlass == null) {
+                    if (!result.isRecycled()) result.recycle();
+                    return;
+                }
+                dockRefracted = result;
+                dockGlass.setRefracted(result);
+                dockGlass.refreshGlass();
+            });
+        });
+    }
+
+    private static void releaseFrostBackground(View v) {
+        if (v == null) return;
+        Drawable bg = v.getBackground();
+        v.setBackground(null);
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).releaseRefracted();
+        }
+    }
+
+    private static void restingPosition(View v, int[] out) {
+        int x = 0, y = 0;
+        View cur = v;
+        while (cur != null) {
+            x += cur.getLeft() - cur.getScrollX();
+            y += cur.getTop() - cur.getScrollY();
+            android.view.ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        out[0] = x;
+        out[1] = y;
     }
 
     private TextView makeText(float sp, int weight, int color) {

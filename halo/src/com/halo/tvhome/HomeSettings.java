@@ -1,5 +1,8 @@
 package com.halo.tvhome;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -8,6 +11,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Handler;
@@ -107,6 +111,8 @@ final class HomeSettings extends FrameLayout {
     private Runnable statusReset;
     private View focusReturn;
     private Bitmap lastBehind;
+    private boolean open;
+    private ValueAnimator panelAnim;
 
     HomeSettings(Context c, Host host, AppRepo repo, SoundFx fx, SharedPreferences prefs) {
         super(c);
@@ -120,6 +126,8 @@ final class HomeSettings extends FrameLayout {
         backdrop = new FrameLayout(c);
         backdrop.setBackgroundColor(0xE80A0C14);
         backdrop.setElevation(Ui.dp(0));
+        backdrop.setClipChildren(false);
+        backdrop.setClipToPadding(false);
         addView(backdrop, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Left rail
@@ -127,6 +135,8 @@ final class HomeSettings extends FrameLayout {
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setPadding(Ui.dp(14), Ui.dp(26), Ui.dp(14), Ui.dp(20));
         rail.setElevation(Ui.dp(0));
+        rail.setClipChildren(false);
+        rail.setClipToPadding(false);
         rail.setBackground(new GradientDrawable());
         LayoutParams railLp = new LayoutParams(Ui.dp(204), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
         backdrop.addView(rail, railLp);
@@ -150,9 +160,6 @@ final class HomeSettings extends FrameLayout {
             row.setClickable(true);
             row.setBackground(Glass.settingsCategory(14, false));
             row.setOnClickListener(v -> selectCategory(idx));
-            row.setOnFocusChangeListener((v, f) -> {
-                if (f) selectCategory(idx);
-            });
             ImageView icon = new ImageView(c);
             icon.setImageResource(CAT_ICONS[i]);
             icon.setDuplicateParentStateEnabled(true);
@@ -167,6 +174,9 @@ final class HomeSettings extends FrameLayout {
             label.setIncludeFontPadding(false);
             label.setPadding(Ui.dp(12), 0, 0, 0);
             row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+            Glass.interactive(row, 1.02f, true, (v, f) -> {
+                if (f) selectCategory(idx);
+            });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             lp.bottomMargin = Ui.dp(4);
             rail.addView(row, lp);
@@ -176,7 +186,9 @@ final class HomeSettings extends FrameLayout {
         // Right pane
         LinearLayout paneFrame = new LinearLayout(c);
         paneFrame.setOrientation(LinearLayout.VERTICAL);
-        paneFrame.setPadding(Ui.dp(18), Ui.dp(26), Ui.dp(32), Ui.dp(52));
+        paneFrame.setPadding(Ui.dp(12), Ui.dp(26), Ui.dp(26), Ui.dp(52));
+        paneFrame.setClipChildren(false);
+        paneFrame.setClipToPadding(false);
         LayoutParams paneLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
         paneLp.leftMargin = Ui.dp(204);
         backdrop.addView(paneFrame, paneLp);
@@ -186,6 +198,7 @@ final class HomeSettings extends FrameLayout {
         paneTitle.setTextSize(18);
         paneTitle.setTypeface(Ui.font(680));
         paneTitle.setIncludeFontPadding(false);
+        paneTitle.setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
         paneFrame.addView(paneTitle, new LinearLayout.LayoutParams(-1, -2));
 
         paneHint = new TextView(c);
@@ -193,6 +206,7 @@ final class HomeSettings extends FrameLayout {
         paneHint.setTextSize(12);
         paneHint.setTypeface(Ui.font(500));
         paneHint.setIncludeFontPadding(false);
+        paneHint.setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
         hintLp.topMargin = Ui.dp(4);
         paneFrame.addView(paneHint, hintLp);
@@ -206,7 +220,9 @@ final class HomeSettings extends FrameLayout {
 
         paneCards = new LinearLayout(c);
         paneCards.setOrientation(LinearLayout.VERTICAL);
-        paneCards.setPadding(0, Ui.dp(4), 0, Ui.dp(12));
+        paneCards.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(12));
+        paneCards.setClipChildren(false);
+        paneCards.setClipToPadding(false);
         scroller.addView(paneCards, new ScrollView.LayoutParams(-1, -2));
 
         // Footer hint
@@ -225,15 +241,24 @@ final class HomeSettings extends FrameLayout {
     }
 
     boolean isOpen() {
-        return getVisibility() == VISIBLE;
+        return open;
+    }
+
+    private void releaseBackdropFrost() {
+        Drawable bg = backdrop.getBackground();
+        backdrop.setBackground(null);
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).releaseRefracted();
+        }
     }
 
     private void applyBackdropGlass() {
+        releaseBackdropFrost();
         int cl = GlassConfig.clarity();
-        if (lastBehind != null && !GlassConfig.lighterMode()) {
+        if (lastBehind != null && !lastBehind.isRecycled() && !GlassConfig.lighterMode()) {
             backdrop.setBackground(new FrostDrawable(backdrop, lastBehind, 0,
                     GlassConfig.settingsBackdropTop(cl), GlassConfig.settingsBackdropBottom(cl),
-                    0, 0, 0, false));
+                    0, 0, 0, GlassOptics.backdrop(cl)));
         } else {
             backdrop.setBackgroundColor(0xE80A0C14);
         }
@@ -241,8 +266,20 @@ final class HomeSettings extends FrameLayout {
 
     /** Opens the overlay. @param behind a blurred snapshot of the home screen (or null). */
     void open(Bitmap behind) {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        animate().cancel();
+        releaseBackdropFrost();
+        final Bitmap stale = this.lastBehind;
+        if (stale != null && stale != behind && !stale.isRecycled()) {
+            post(() -> { if (!stale.isRecycled()) stale.recycle(); });
+        }
         this.lastBehind = behind;
         applyBackdropGlass();
+        open = true;
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
         reordering = false;
         reorderIndex = -1;
         inlineMode = false;
@@ -251,9 +288,25 @@ final class HomeSettings extends FrameLayout {
         apps.addAll(repo.loadAll());
         selectCategory(CAT_LOOK);
         setVisibility(VISIBLE);
-        setAlpha(0f);
-        animate().alpha(1f).setDuration(220).setInterpolator(AppTile.EASE).start();
+        if (GlassConfig.lighterMode()) {
+            setAlpha(1f);
+        } else {
+            setAlpha(0f);
+            final ValueAnimator openAnim = ValueAnimator.ofFloat(0f, 1f);
+            panelAnim = openAnim;
+            openAnim.setDuration(300);
+            openAnim.setInterpolator(Spring.LIQUID_OPEN);
+            openAnim.addUpdateListener(a -> setAlpha(GlassSpring.clamp((float) a.getAnimatedValue(), 0f, 1f)));
+            openAnim.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (panelAnim == openAnim) panelAnim = null;
+                }
+            });
+            openAnim.start();
+        }
         post(() -> {
+            if (!open) return;
             View first = railRows.get(category);
             if (first != null) first.requestFocus();
         });
@@ -261,20 +314,82 @@ final class HomeSettings extends FrameLayout {
 
     void close() {
         if (!isOpen()) return;
-        setVisibility(GONE);
-        final Bitmap prev = lastBehind;
-        lastBehind = null;
-        android.graphics.drawable.Drawable bg = backdrop.getBackground();
-        backdrop.setBackground(null);
-        if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
-        if (prev != null && !prev.isRecycled()) {
-            post(() -> { if (!prev.isRecycled()) prev.recycle(); });
-        }
+        open = false;
         reordering = false;
         reorderIndex = -1;
         inlineMode = false;
+        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        if (statusReset != null) {
+            ui.removeCallbacks(statusReset);
+            statusReset = null;
+        }
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        animate().cancel();
         Host h = host;
         if (h != null) h.onSettingsClosed();
+        if (!isAttachedToWindow() || GlassConfig.lighterMode()) {
+            finishClose();
+            return;
+        }
+        final float startAlpha = getAlpha();
+        final ValueAnimator closeAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = closeAnim;
+        closeAnim.setDuration(220);
+        closeAnim.setInterpolator(Spring.LIQUID_CLOSE);
+        closeAnim.addUpdateListener(a -> {
+            float t = GlassSpring.clamp((float) a.getAnimatedValue(), 0f, 1f);
+            setAlpha(GlassSpring.clamp(startAlpha * (1f - t), 0f, 1f));
+        });
+        closeAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == closeAnim) panelAnim = null;
+                if (!cancelled && !open) {
+                    finishClose();
+                }
+            }
+        });
+        closeAnim.start();
+    }
+
+    private void finishClose() {
+        setVisibility(GONE);
+        setAlpha(1f);
+        releaseBackdropFrost();
+        final Bitmap prev = lastBehind;
+        lastBehind = null;
+        if (prev != null && !prev.isRecycled()) {
+            post(() -> { if (!prev.isRecycled()) prev.recycle(); });
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        if (statusReset != null) {
+            ui.removeCallbacks(statusReset);
+            statusReset = null;
+        }
+        releaseBackdropFrost();
+        final Bitmap prev = lastBehind;
+        lastBehind = null;
+        if (prev != null && !prev.isRecycled()) {
+            prev.recycle();
+        }
+        super.onDetachedFromWindow();
     }
 
     // ---- category / pane ---------------------------------------------------------------
@@ -336,6 +451,37 @@ final class HomeSettings extends FrameLayout {
                     applyBackdropGlass();
                     rebuildPane();
                     status("Dispersion " + (GlassConfig.dispersion() ? "on" : "off"));
+                });
+        int bendIdx = GlassConfig.bendModeIndex();
+        valueRow("Lens Refraction Mode",
+                "How glass edges bend light behind the dock, pills, and panels",
+                GlassConfig.bendModeLabel(bendIdx),
+                () -> {
+                    int next = (GlassConfig.bendModeIndex() + 1) % 3;
+                    GlassConfig.setBendModeIndex(next);
+                    host.onGlassChanged();
+                    applyBackdropGlass();
+                    rebuildPane();
+                    status("Lens mode: " + GlassConfig.bendModeLabel(next));
+                });
+        toggleRow("Rim Mirror Reflection",
+                "Reflects surrounding wallpaper colors along glass bevels",
+                GlassConfig.rimMirror(), () -> {
+                    boolean next = !GlassConfig.rimMirror();
+                    GlassConfig.setRimMirror(next);
+                    host.onGlassChanged();
+                    applyBackdropGlass();
+                    rebuildPane();
+                    status("Rim mirror " + (next ? "on" : "off"));
+                });
+        toggleRow("Liquid Spring Physics",
+                "Wobbly damped springs and press light glow on glass controls",
+                GlassConfig.springPhysics(), () -> {
+                    boolean next = !GlassConfig.springPhysics();
+                    GlassConfig.setSpringPhysics(next);
+                    host.onGlassChanged();
+                    rebuildPane();
+                    status("Spring physics " + (next ? "on" : "off"));
                 });
         toggleRow("Glass app icons", "Monochrome frosted icons", GlassConfig.glassIcons(), () -> {
             GlassConfig.setGlassIcons(!GlassConfig.glassIcons());
@@ -413,6 +559,7 @@ final class HomeSettings extends FrameLayout {
             if (i < 5) meter.addView(new View(getContext()), new LinearLayout.LayoutParams(Ui.dp(6), 1));
         }
         card.addView(meter, new LinearLayout.LayoutParams(-1, -2));
+        Glass.interactive(meter, 1.02f, true, null);
         paneCards.addView(card);
         paneRows.add(meter);
     }
@@ -436,6 +583,8 @@ final class HomeSettings extends FrameLayout {
         GridLayout grid = new GridLayout(getContext());
         grid.setColumnCount(3);
         grid.setUseDefaultMargins(false);
+        grid.setClipChildren(false);
+        grid.setClipToPadding(false);
         grid.setPadding(0, 0, 0, Ui.dp(6));
         for (int i = 0; i < names.size(); i++) {
             final String name = names.get(i);
@@ -488,6 +637,7 @@ final class HomeSettings extends FrameLayout {
                 checkLp.setMargins(0, Ui.dp(10), Ui.dp(10), 0);
                 tile.addView(check, checkLp);
             }
+            Glass.interactive(tile, 1.03f, true, null);
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
             lp.columnSpec = GridLayout.spec(i % 3, 1f);
             lp.width = 0;
@@ -569,6 +719,8 @@ final class HomeSettings extends FrameLayout {
         card.addView(t);
         LinearLayout results = new LinearLayout(getContext());
         results.setOrientation(LinearLayout.VERTICAL);
+        results.setClipChildren(false);
+        results.setClipToPadding(false);
         EditText input = new EditText(getContext());
         input.setHint("Type a city name");
         input.setHintTextColor(0x80FFFFFF);
@@ -598,7 +750,9 @@ final class HomeSettings extends FrameLayout {
         ((GradientDrawable) search.getBackground()).setColor(0x33FFFFFF);
         ((GradientDrawable) search.getBackground()).setCornerRadius(Ui.dp(10));
         search.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+        search.setStateListAnimator(null);
         search.setOnClickListener(v -> runSearch(input.getText().toString(), results, input));
+        Glass.interactive(search, 1.02f, true, null);
         card.addView(search, new LinearLayout.LayoutParams(-1, -2));
         card.addView(results);
         paneCards.addView(card);
@@ -642,6 +796,7 @@ final class HomeSettings extends FrameLayout {
                         selectCategory(CAT_WEATHER);
                         status("Location: " + p.name);
                     });
+                    Glass.interactive(row, 1.02f, true, null);
                     results.addView(row);
                 }
                 LinearLayout autoRow = new LinearLayout(getContext());
@@ -661,6 +816,7 @@ final class HomeSettings extends FrameLayout {
                     selectCategory(CAT_WEATHER);
                     status("Location: TV timezone");
                 });
+                Glass.interactive(autoRow, 1.02f, true, null);
                 results.addView(autoRow);
                 post(() -> {
                     for (int i = 0; i < results.getChildCount(); i++) {
@@ -722,6 +878,7 @@ final class HomeSettings extends FrameLayout {
                 startReorder(idx);
                 return true;
             });
+            Glass.interactive(row, 1.02f, true, null);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
             rlp.bottomMargin = Ui.dp(6);
             paneCards.addView(row, rlp);
@@ -848,6 +1005,7 @@ final class HomeSettings extends FrameLayout {
         ((GradientDrawable) save.getBackground()).setColor(0x33FFFFFF);
         ((GradientDrawable) save.getBackground()).setCornerRadius(Ui.dp(10));
         save.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+        save.setStateListAnimator(null);
         save.setOnClickListener(v -> {
             String name = input.getText().toString().trim();
             if (!name.isEmpty()) {
@@ -859,6 +1017,7 @@ final class HomeSettings extends FrameLayout {
             selectCategory(CAT_SYSTEM);
         });
         card.addView(save, new LinearLayout.LayoutParams(-1, -2));
+        Glass.interactive(save, 1.02f, true, null);
         paneCards.addView(card);
         paneRows.add(input);
         paneRows.add(save);
@@ -885,10 +1044,12 @@ final class HomeSettings extends FrameLayout {
         ((GradientDrawable) yes.getBackground()).setColor(0xB33A2A2A);
         ((GradientDrawable) yes.getBackground()).setCornerRadius(Ui.dp(10));
         yes.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+        yes.setStateListAnimator(null);
         yes.setOnClickListener(v -> {
             host.onResetAllSettings();
             close();
         });
+        Glass.interactive(yes, 1.02f, true, null);
         card.addView(yes, new LinearLayout.LayoutParams(-1, -2));
         Button no = new Button(getContext());
         no.setText("Cancel");
@@ -899,10 +1060,12 @@ final class HomeSettings extends FrameLayout {
         ((GradientDrawable) no.getBackground()).setColor(0x26FFFFFF);
         ((GradientDrawable) no.getBackground()).setCornerRadius(Ui.dp(10));
         no.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+        no.setStateListAnimator(null);
         no.setOnClickListener(v -> {
             inlineMode = false;
             selectCategory(CAT_SYSTEM);
         });
+        Glass.interactive(no, 1.02f, true, null);
         card.addView(no, new LinearLayout.LayoutParams(-1, -2));
         paneCards.addView(card);
         paneRows.add(yes);
@@ -918,6 +1081,8 @@ final class HomeSettings extends FrameLayout {
         card.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
         card.setBackground(Glass.settingsCard(16));
         card.setElevation(Ui.dp(2));
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = Ui.dp(8);
         card.setLayoutParams(lp);
@@ -992,6 +1157,7 @@ final class HomeSettings extends FrameLayout {
             row.addView(check);
         }
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        Glass.interactive(row, 1.02f, true, null);
         TextView s = text(9.5f, 500, 0x99FFFFFF);
         s.setText(subtitle);
         s.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), 0);
@@ -1022,6 +1188,7 @@ final class HomeSettings extends FrameLayout {
         v.setGravity(Gravity.END);
         row.addView(v, new LinearLayout.LayoutParams(-2, -2));
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        Glass.interactive(row, 1.02f, true, null);
         TextView s = text(9.5f, 500, 0x99FFFFFF);
         s.setText(subtitle);
         s.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), 0);
@@ -1046,6 +1213,7 @@ final class HomeSettings extends FrameLayout {
         t.setText(title);
         row.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        Glass.interactive(row, 1.02f, true, null);
         TextView s = text(9.5f, 500, 0x99FFFFFF);
         s.setText(subtitle);
         s.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), 0);
