@@ -1,7 +1,6 @@
 package com.halo.tvhome;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.media.tv.TvInputInfo;
@@ -15,12 +14,30 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Enumerates passthrough TV inputs from {@link TvInputManager} and shows a picker dialog.
+ * Enumerates passthrough TV inputs from {@link TvInputManager} and launches {@link InputActivity}.
  */
 final class Inputs {
     private Inputs() {}
 
-    static void showPicker(Context c) {
+    static final class Entry {
+        final String id;
+        final String label;
+        final int type;
+        final int state;
+        final boolean connected;
+        final boolean standby;
+
+        Entry(String id, String label, int type, int state) {
+            this.id = id;
+            this.label = label;
+            this.type = type;
+            this.state = state;
+            this.connected = state == TvInputManager.INPUT_STATE_CONNECTED;
+            this.standby = state == TvInputManager.INPUT_STATE_CONNECTED_STANDBY;
+        }
+    }
+
+    static List<Entry> list(Context c) {
         TvInputManager tv = (TvInputManager) c.getSystemService(Context.TV_INPUT_SERVICE);
         List<Entry> hdmi = new ArrayList<>();
         List<Entry> other = new ArrayList<>();
@@ -35,9 +52,10 @@ final class Inputs {
                     if (TextUtils.isEmpty(cs)) cs = info.loadLabel(c);
                     String id = info.getId();
                     String label = TextUtils.isEmpty(cs) ? id : cs.toString();
-                    boolean connected = tv.getInputState(id) == TvInputManager.INPUT_STATE_CONNECTED;
-                    Entry entry = new Entry(id, label, connected);
-                    (info.getType() == TvInputInfo.TYPE_HDMI ? hdmi : other).add(entry);
+                    int type = info.getType();
+                    int state = tv.getInputState(id);
+                    Entry entry = new Entry(id, label, type, state);
+                    (type == TvInputInfo.TYPE_HDMI ? hdmi : other).add(entry);
                 }
             }
         }
@@ -48,46 +66,33 @@ final class Inputs {
         List<Entry> entries = new ArrayList<>(hdmi.size() + other.size());
         entries.addAll(hdmi);
         entries.addAll(other);
+        return entries;
+    }
 
-        if (entries.isEmpty()) {
+    static void open(Context c) {
+        if (c instanceof HomeActivity) {
+            ((HomeActivity) c).openInputs();
+            return;
+        }
+        if (list(c).isEmpty()) {
             Toast.makeText(c, "No TV inputs found", Toast.LENGTH_SHORT).show();
             return;
         }
-
-        CharSequence[] items = new CharSequence[entries.size()];
-        for (int i = 0; i < entries.size(); i++) {
-            Entry e = entries.get(i);
-            items[i] = e.connected ? e.label + " \u2022 Connected" : e.label;
-        }
-
-        if (!(c instanceof Activity)) {
-            Toast.makeText(c, "Open TV Inputs from the home screen", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("TV Inputs")
-                .setItems(items, (dialog, which) -> {
-                    Entry chosen = entries.get(which);
-                    Intent intent = new Intent(c, InputActivity.class)
-                            .putExtra(InputActivity.EXTRA_ID, chosen.id)
-                            .putExtra(InputActivity.EXTRA_NAME, chosen.label);
-                    if (!(c instanceof Activity)) {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    }
-                    c.startActivity(intent);
-                })
-                .show();
+        launch(c, new Intent(c, InputActivity.class)
+                .putExtra(InputActivity.EXTRA_MODE, InputActivity.MODE_PREVIEW));
     }
 
-    private static final class Entry {
-        final String id;
-        final String label;
-        final boolean connected;
+    static void openFullscreen(Context c, String id, String label) {
+        launch(c, new Intent(c, InputActivity.class)
+                .putExtra(InputActivity.EXTRA_MODE, InputActivity.MODE_FULLSCREEN)
+                .putExtra(InputActivity.EXTRA_ID, id)
+                .putExtra(InputActivity.EXTRA_NAME, label));
+    }
 
-        Entry(String id, String label, boolean connected) {
-            this.id = id;
-            this.label = label;
-            this.connected = connected;
+    private static void launch(Context c, Intent intent) {
+        if (!(c instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
+        c.startActivity(intent);
     }
 }
