@@ -324,7 +324,7 @@ public final class Guard extends AccessibilityService {
             }
             return;
         }
-        homeRetry.request();
+        homeRetry.request(SystemClock.uptimeMillis());
         retryHome();
     }
 
@@ -336,7 +336,10 @@ public final class Guard extends AccessibilityService {
             return;
         }
         long now = SystemClock.uptimeMillis();
-        if (homeRetry.take(now)) launchWhenCovered();
+        if (homeRetry.take(now)) {
+            log("HOME burst settled");
+            launchWhenCovered();
+        }
         long delay = homeRetry.delay(now);
         if (delay >= 0) handler.postAtTime(retry, now + delay);
     }
