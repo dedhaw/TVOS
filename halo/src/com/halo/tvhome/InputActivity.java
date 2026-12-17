@@ -1,11 +1,12 @@
 package com.halo.tvhome;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputManager;
@@ -40,8 +41,9 @@ public final class InputActivity extends Activity {
     private TvView view;
     private TextView name, status;
     private String id;
-    private final Runnable hideName = () -> name.animate().alpha(0f).setDuration(250)
-            .withEndAction(() -> name.setVisibility(View.GONE)).start();
+    private ValueAnimator nameAnim, statusAnim;
+    private final Runnable hideName = () -> animateOverlay(
+            name, false, true, () -> name.setVisibility(View.GONE));
     private final Runnable noSignal = () -> status(NO_SIGNAL);
 
     private final TvView.TvInputCallback watch = new TvView.TvInputCallback() {
@@ -71,10 +73,13 @@ public final class InputActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.init(this);
         id = getIntent().getStringExtra(EXTRA_ID);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
 
         FrameLayout root = new FrameLayout(this);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         if (getSystemService(Context.TV_INPUT_SERVICE) != null) {
             view = new TvView(this);
             view.setCallback(watch);
@@ -82,17 +87,20 @@ public final class InputActivity extends Activity {
             root.addView(view, new FrameLayout.LayoutParams(MATCH, MATCH));
         }
 
-        status = makeText(22, 0x99FFFFFF);
+        status = makeText(22, 0xE6FFFFFF);
+        status.setPadding(Ui.dp(26), Ui.dp(14), Ui.dp(26), Ui.dp(14));
+        status.setBackground(Glass.panel(16, 0xB32C2C2E));
         status.setVisibility(View.GONE);
         root.addView(status, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
 
         name = makeText(20, 0xFFF2F2F3);
         CharSequence label = getIntent().getCharSequenceExtra(EXTRA_NAME);
         name.setText(!TextUtils.isEmpty(label) ? label : (id != null ? id : ""));
-        name.setPadding(dp(22), dp(10), dp(22), dp(10));
-        name.setBackground(roundBg(0xB3000000, dp(10)));
+        name.setPadding(Ui.dp(22), Ui.dp(10), Ui.dp(22), Ui.dp(10));
+        name.setBackground(Glass.panel(14, 0xB32C2C2E));
+        name.setVisibility(View.GONE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.START);
-        lp.setMargins(dp(56), dp(40), 0, 0);
+        lp.setMargins(Ui.dp(56), Ui.dp(40), 0, 0);
         root.addView(name, lp);
         setContentView(root);
     }
@@ -120,6 +128,8 @@ public final class InputActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onStop() {
         ui.removeCallbacksAndMessages(null);
+        cancelOverlayAnim(true);
+        cancelOverlayAnim(false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (view != null) {
             view.reset();
@@ -146,13 +156,16 @@ public final class InputActivity extends Activity {
 
     private void showName() {
         ui.removeCallbacks(hideName);
-        name.animate().cancel();
         if (TextUtils.isEmpty(name.getText())) {
+            cancelOverlayAnim(true);
             name.setVisibility(View.GONE);
             return;
         }
-        name.setAlpha(1f);
-        name.setVisibility(View.VISIBLE);
+        if (name.getVisibility() == View.VISIBLE && nameAnim == null && name.getAlpha() >= 0.99f) {
+            ui.postDelayed(hideName, NAME_MS);
+            return;
+        }
+        animateOverlay(name, true, true, null);
         ui.postDelayed(hideName, NAME_MS);
     }
 
@@ -161,27 +174,90 @@ public final class InputActivity extends Activity {
         if (text == null) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ui.removeCallbacks(noSignal);
+        if (text == null) {
+            if (status.getVisibility() == View.VISIBLE) {
+                animateOverlay(status, false, false, () -> {
+                    status.setText(null);
+                    status.setVisibility(View.GONE);
+                });
+            } else {
+                cancelOverlayAnim(false);
+                status.setText(null);
+                status.setVisibility(View.GONE);
+            }
+            return;
+        }
         status.setText(text);
-        status.setVisibility(text == null ? View.GONE : View.VISIBLE);
+        if (status.getVisibility() == View.VISIBLE && statusAnim == null && status.getAlpha() >= 0.99f) {
+            return;
+        }
+        animateOverlay(status, true, false, null);
+    }
+
+    private void cancelOverlayAnim(boolean isName) {
+        ValueAnimator anim = isName ? nameAnim : statusAnim;
+        if (anim != null) {
+            if (isName) nameAnim = null;
+            else statusAnim = null;
+            anim.cancel();
+        }
+    }
+
+    private void animateOverlay(final View target, final boolean show, final boolean isName,
+                                final Runnable onEnd) {
+        cancelOverlayAnim(isName);
+        if (show) {
+            if (target.getVisibility() != View.VISIBLE) {
+                target.setAlpha(0f);
+                target.setScaleX(0.92f);
+                target.setScaleY(0.92f);
+                target.setVisibility(View.VISIBLE);
+            }
+        } else if (target.getVisibility() != View.VISIBLE) {
+            if (onEnd != null) onEnd.run();
+            return;
+        }
+        final float startAlpha = target.getAlpha();
+        final float startScale = target.getScaleX();
+        final float endAlpha = show ? 1f : 0f;
+        final float endScale = show ? 1f : 0.92f;
+        final ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        if (isName) nameAnim = anim;
+        else statusAnim = anim;
+        anim.setDuration(show ? 320 : 240);
+        anim.setInterpolator(show ? Spring.LIQUID_OPEN : Spring.LIQUID_CLOSE);
+        anim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            float alpha = startAlpha + (endAlpha - startAlpha) * t;
+            target.setAlpha(Math.max(0f, Math.min(1f, alpha)));
+            float s = startScale + (endScale - startScale) * t;
+            target.setScaleX(s);
+            target.setScaleY(s);
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (isName && nameAnim == anim) nameAnim = null;
+                else if (!isName && statusAnim == anim) statusAnim = null;
+                if (!cancelled && onEnd != null) onEnd.run();
+            }
+        });
+        anim.start();
     }
 
     private TextView makeText(float sp, int color) {
         TextView v = new TextView(this);
         v.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         v.setTextColor(color);
-        v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        v.setTypeface(Ui.font(560));
         v.setIncludeFontPadding(false);
         return v;
-    }
-
-    private static GradientDrawable roundBg(int color, float radius) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(radius);
-        return d;
-    }
-
-    private int dp(float v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }
