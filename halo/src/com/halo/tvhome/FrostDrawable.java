@@ -25,9 +25,145 @@ import android.view.View;
  * thickness groove, optional chromatic prism bevel, directional Fresnel rim, and hairline outline.
  * Supports dynamic focus-aimed rim light and spring-animated selection/press {@code GLOW}.
  */
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 final class FrostDrawable extends Drawable implements Choreographer.FrameCallback {
     private static final float GLOW_SELECT = 0.45f;
     private static final float GLOW_HOLD_SEC = 0.16f;
+
+    private static final Object CACHE_LOCK = new Object();
+    private static final int CACHE_CAPACITY = 10;
+    private static final LinkedHashMap<BakeKey, Bitmap> BAKED_CACHE =
+            new LinkedHashMap<>(16, 0.75f, true);
+
+    private static final class BakeKey {
+        final long snapHash;
+        final int screenW, screenH, left, top, w, h;
+        final int radiusBits;
+        final long opticsSig;
+
+        BakeKey(long snapHash, int screenW, int screenH, int left, int top,
+                int w, int h, float radiusPx, GlassOptics optics) {
+            this.snapHash = snapHash;
+            this.screenW = screenW;
+            this.screenH = screenH;
+            this.left = left;
+            this.top = top;
+            this.w = w;
+            this.h = h;
+            this.radiusBits = Float.floatToIntBits(radiusPx);
+            this.opticsSig = optics != null ? optics.signature() : 0L;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof BakeKey)) return false;
+            BakeKey k = (BakeKey) o;
+            return snapHash == k.snapHash && screenW == k.screenW && screenH == k.screenH
+                    && left == k.left && top == k.top && w == k.w && h == k.h
+                    && radiusBits == k.radiusBits && opticsSig == k.opticsSig;
+        }
+
+        @Override
+        public int hashCode() {
+            long r = snapHash;
+            r = r * 31 + screenW;
+            r = r * 31 + screenH;
+            r = r * 31 + left;
+            r = r * 31 + top;
+            r = r * 31 + w;
+            r = r * 31 + h;
+            r = r * 31 + radiusBits;
+            r = r * 31 + opticsSig;
+            return (int) (r ^ (r >>> 32));
+        }
+    }
+
+    /** Cheap content fingerprint (sampled grid) so cached bakes are reused across snapshot copies. */
+    private static long snapshotFingerprint(Bitmap b) {
+        if (b == null || b.isRecycled()) return 0L;
+        final int w = b.getWidth(), h = b.getHeight();
+        if (w <= 0 || h <= 0) return 0L;
+        long hash = 0x9E3779B97F4A7C15L ^ (w * 0x100000001B3L) ^ (h * 0x9E3779B1L);
+        final int nx = Math.min(16, w), ny = Math.min(16, h);
+        try {
+            for (int y = 0; y < ny; y++) {
+                int py = (int) ((y + 0.5f) * h / ny);
+                for (int x = 0; x < nx; x++) {
+                    int px = (int) ((x + 0.5f) * w / nx);
+                    hash = (hash ^ (b.getPixel(px, py) & 0xFFFFFFFFL)) * 0x100000001B3L;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            return 0L;
+        }
+        return hash;
+    }
+
+    /** Returns an owned copy of a cached baked lens, or null. */
+    private static Bitmap cacheTake(BakeKey key) {
+        synchronized (CACHE_LOCK) {
+            Bitmap b = BAKED_CACHE.get(key);
+            if (b == null) return null;
+            if (b.isRecycled()) {
+                BAKED_CACHE.remove(key);
+                return null;
+            }
+            try {
+                return b.copy(Bitmap.Config.ARGB_8888, false);
+            } catch (RuntimeException e) {
+                BAKED_CACHE.remove(key);
+                if (!b.isRecycled()) b.recycle();
+                return null;
+            }
+        }
+    }
+
+    private static void cachePut(BakeKey key, Bitmap baked) {
+        if (key == null || baked == null || baked.isRecycled()) return;
+        final Bitmap stored;
+        try {
+            stored = baked.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (stored == null) return;
+        Bitmap evicted = null;
+        synchronized (CACHE_LOCK) {
+            Bitmap prev = BAKED_CACHE.put(key, stored);
+            if (prev != null && prev != stored) {
+                evicted = prev;
+            }
+            while (BAKED_CACHE.size() > CACHE_CAPACITY) {
+                Iterator<Map.Entry<BakeKey, Bitmap>> it = BAKED_CACHE.entrySet().iterator();
+                if (!it.hasNext()) break;
+                Map.Entry<BakeKey, Bitmap> eldest = it.next();
+                it.remove();
+                if (evicted == null) evicted = eldest.getValue();
+                else if (eldest.getValue() != null && !eldest.getValue().isRecycled()) {
+                    eldest.getValue().recycle();
+                }
+            }
+        }
+        if (evicted != null && !evicted.isRecycled()) evicted.recycle();
+    }
+
+    /** Drops all cached baked lens bitmaps (called when the home activity is destroyed). */
+    static void clearBakedCache() {
+        Bitmap[] vals;
+        synchronized (CACHE_LOCK) {
+            int n = BAKED_CACHE.size();
+            if (n == 0) return;
+            vals = BAKED_CACHE.values().toArray(new Bitmap[0]);
+            BAKED_CACHE.clear();
+        }
+        for (Bitmap b : vals) {
+            if (b != null && !b.isRecycled()) b.recycle();
+        }
+    }
 
     private static final float[] MENISCUS_STOPS = {0f, 0.45f, 1f};
     private static final int[] MENISCUS_COLORS_PILL = {0x38FFFDF8, 0x10FFFDF8, 0x00FFFDF8};
@@ -78,6 +214,14 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private final Bitmap frostBmp;
     private Bitmap refractedBmp;
     private float bakedAspect;
+    private int bakedW, bakedH, bakedLeft, bakedTop;
+    private float bakedRadius;
+    private int bakeGen;
+    private Bitmap pendingSnap;
+    private GlassOptics pendingOptics;
+    private long pendingSnapHash;
+    private int pendingW, pendingH;
+    private final View.OnLayoutChangeListener layoutListener;
     private BitmapShader refractedShader;
     private Shader aimedRimShader;
     private RadialGradient glowShader;
@@ -174,6 +318,14 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         outline.setStyle(Paint.Style.STROKE);
         aimedRim.setStyle(Paint.Style.STROKE);
         aimedRim.setStrokeWidth(Math.max(1f, Ui.density * (clearPill ? 1.15f : 1.05f)));
+        this.layoutListener = (v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            if (released || pendingSnap == null || pendingSnap.isRecycled()) return;
+            int w = right - left, h = bottom - top;
+            if (w <= 0 || h <= 0) return;
+            if (w == pendingW && h == pendingH) return;
+            bakeRefractionAsync(pendingSnap, pendingOptics);
+        };
+        host.addOnLayoutChangeListener(layoutListener);
     }
 
     /** Updates the optical profile for this drawable and refreshes bounds-dependent shaders. */
@@ -192,13 +344,25 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
 
     /** Sets a baked optical-lens refraction bitmap for this surface, or null to fall back to blur. */
     void setRefracted(Bitmap b) {
+        restingPosition(host, loc);
+        setRefracted(b, host.getWidth(), host.getHeight(), loc[0], loc[1], radius, optics);
+    }
+
+    void setRefracted(Bitmap b, int w, int h, int left, int top, float radiusPx, GlassOptics o) {
         if (released) {
             if (b != null && !b.isRecycled()) b.recycle();
             return;
         }
+        bakeGen++;
         final Bitmap prev = refractedBmp;
         refractedBmp = b;
         bakedAspect = (b != null && b.getHeight() > 0) ? b.getWidth() / (float) b.getHeight() : 0f;
+        bakedW = w;
+        bakedH = h;
+        bakedLeft = left;
+        bakedTop = top;
+        bakedRadius = radiusPx;
+        if (o != null) optics = o;
         refractedShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         refracted.setShader(refractedShader);
         refracted.setAlpha(alpha);
@@ -209,10 +373,18 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     /** Marks this drawable released, cancels any active glow animation, and recycles held bitmaps. */
     void releaseRefracted() {
         released = true;
+        bakeGen++;
         cancelGlow();
+        pendingSnap = null;
+        pendingOptics = null;
+        pendingSnapHash = 0L;
+        pendingW = pendingH = 0;
+        host.removeOnLayoutChangeListener(layoutListener);
         final Bitmap prev = refractedBmp;
         refractedBmp = null;
         bakedAspect = 0f;
+        bakedW = bakedH = 0;
+        bakedRadius = 0f;
         refractedShader = null;
         refracted.setShader(null);
         recycleSafely(prev);
@@ -328,6 +500,14 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
      * Computes the resting screen position of {@code host} by summing layout offsets up to the
      * window root, ignoring active scale/translation animations (e.g. Dropdown spring-open).
      */
+    private boolean geometryMatches(float w, float h) {
+        if (bakedW <= 0 || bakedH <= 0) return false;
+        if (Math.abs(w - bakedW) > 1.5f || Math.abs(h - bakedH) > 1.5f) return false;
+        if (Math.abs(radius - bakedRadius) > 0.75f) return false;
+        restingPosition(host, loc);
+        return Math.abs(loc[0] - bakedLeft) <= 2 && Math.abs(loc[1] - bakedTop) <= 2;
+    }
+
     private static void restingPosition(View v, int[] out) {
         int x = 0, y = 0;
         View cur = v;
@@ -351,38 +531,85 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
 
     /** Asynchronously bakes a {@link GlassOptics} surface bitmap from the given screen snapshot. */
     void bakeRefractionAsync(final Bitmap snapshot, final GlassOptics optics) {
-        if (released || optics == null || snapshot == null || snapshot.isRecycled()
+        if (released) return;
+        final int gen = ++bakeGen;
+        if (optics == null) return;
+        this.optics = optics;
+        if (snapshot == null || snapshot.isRecycled()
                 || !GlassConfig.refract() || GlassConfig.lighterMode()) {
+            pendingSnap = null;
+            pendingOptics = null;
+            pendingSnapHash = 0L;
+            pendingW = pendingH = 0;
             return;
         }
-        this.optics = optics;
+        pendingSnap = snapshot;
+        pendingOptics = optics;
+        pendingSnapHash = snapshotFingerprint(snapshot);
         final Runnable run = () -> {
-            if (released || snapshot.isRecycled()) return;
+            if (released || gen != bakeGen || snapshot.isRecycled()) return;
             final int w = host.getWidth();
             final int h = host.getHeight();
             if (w <= 0 || h <= 0) return;
+            pendingW = w;
+            pendingH = h;
             restingPosition(host, loc);
             final int left = loc[0];
             final int top = loc[1];
+            final float rad = radius;
             final int sw = host.getResources().getDisplayMetrics().widthPixels;
             final int sh = host.getResources().getDisplayMetrics().heightPixels;
+            final long snapHash = pendingSnapHash;
+            final BakeKey key = new BakeKey(snapHash, sw, sh, left, top,
+                    w, h, rad, optics);
+            Bitmap cached = cacheTake(key);
+            if (cached != null) {
+                setRefracted(cached, w, h, left, top, rad, optics);
+                return;
+            }
+            final Bitmap workSnap;
+            try {
+                workSnap = snapshot.copy(Bitmap.Config.ARGB_8888, false);
+            } catch (RuntimeException e) {
+                return;
+            }
+            if (workSnap == null) return;
             LiquidGlass.EXECUTOR.execute(() -> {
-                if (released || snapshot.isRecycled()) return;
-                final Bitmap baked = LiquidGlass.bakeFromSnapshot(
-                        snapshot, sw, sh, left, top, w, h, radius, optics);
-                if (baked != null) {
+                try {
+                    if (released || gen != bakeGen || workSnap.isRecycled()) return;
+                    final Bitmap baked = LiquidGlass.bakeFromSnapshot(
+                            workSnap, sw, sh, left, top, w, h, rad, optics);
+                    if (baked == null) return;
+                    cachePut(key, baked);
                     host.post(() -> {
                         Drawable bg = host.getBackground();
-                        boolean active = !released && host.isAttachedToWindow()
-                                && (bg == FrostDrawable.this || !(bg instanceof FrostDrawable));
-                        if (active) setRefracted(baked);
+                        boolean active = !released && gen == bakeGen && host.isAttachedToWindow()
+                                && (bg == FrostDrawable.this || !(bg instanceof FrostDrawable))
+                                && host.getWidth() == w && host.getHeight() == h;
+                        if (active) setRefracted(baked, w, h, left, top, rad, optics);
                         else if (!baked.isRecycled()) baked.recycle();
                     });
+                } finally {
+                    if (!workSnap.isRecycled()) workSnap.recycle();
                 }
             });
         };
         if (host.getWidth() > 0 && host.getHeight() > 0) run.run();
         else host.post(run);
+    }
+
+    /** Applies a cached baked surface synchronously if one matches the current geometry. */
+    private boolean tryCachedRefraction(int w, int h) {
+        if (pendingSnap == null || pendingSnap.isRecycled() || pendingOptics == null) return false;
+        if (pendingSnapHash == 0L) pendingSnapHash = snapshotFingerprint(pendingSnap);
+        restingPosition(host, loc);
+        int sw = host.getResources().getDisplayMetrics().widthPixels;
+        int sh = host.getResources().getDisplayMetrics().heightPixels;
+        BakeKey key = new BakeKey(pendingSnapHash, sw, sh, loc[0], loc[1], w, h, radius, pendingOptics);
+        Bitmap cached = cacheTake(key);
+        if (cached == null) return false;
+        setRefracted(cached, w, h, loc[0], loc[1], radius, pendingOptics);
+        return true;
     }
 
     private void applyInnerShadowAlpha() {
@@ -465,10 +692,12 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         r.set(getBounds());
         if (r.width() <= 0 || r.height() <= 0) return;
 
-        float curAspect = r.width() / r.height();
+        if (refractedShader == null && pendingSnap != null) {
+            tryCachedRefraction(Math.round(r.width()), Math.round(r.height()));
+        }
         boolean useRefracted = refractedShader != null && refractedBmp != null && !refractedBmp.isRecycled()
                 && GlassConfig.refract() && !GlassConfig.lighterMode()
-                && Math.abs(curAspect - bakedAspect) <= 0.12f;
+                && geometryMatches(r.width(), r.height());
 
         boolean rounded = radius > Ui.dp(4);
         boolean hasRim = (rimColor != 0 || rimTopLeft != 0)
@@ -481,10 +710,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
             m.postTranslate(r.left, r.top);
             refractedShader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, refracted);
-
-            if (rounded && hasRim && lightMix > 0.01f && aimedRimShader != null) {
-                drawAimedRim(c);
-            }
+            // Baked surface already contains rim, Fresnel, caustic, reflection and outline.
         } else {
             if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
                 host.getLocationOnScreen(loc);

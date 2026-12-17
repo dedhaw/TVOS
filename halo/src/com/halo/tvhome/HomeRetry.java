@@ -1,24 +1,25 @@
 package com.halo.tvhome;
 
-/** Retains one HOME request until the repeat window ends. Times are monotonic uptime. */
+/** Coalesces a burst of HOME window events. Times are monotonic uptime. */
 final class HomeRetry {
-    private static final long REPEAT_MS = 300;
-    private long lastLaunch;
+    /** Wait for Fire OS's repeated HOME transitions to settle before raising Halo again. */
+    private static final long QUIET_MS = 500;
+    private long lastRequest;
     private boolean pending;
 
-    void request() {
+    void request(long now) {
         pending = true;
+        lastRequest = now;
     }
 
     /** Milliseconds until the pending attempt, or -1 when there is no request. */
     long delay(long now) {
-        return pending ? Math.max(0, lastLaunch + REPEAT_MS - now) : -1;
+        return pending ? Math.max(0, lastRequest + QUIET_MS - now) : -1;
     }
 
     boolean take(long now) {
         if (delay(now) != 0) return false;
         pending = false;
-        lastLaunch = now;
         return true;
     }
 
@@ -26,9 +27,8 @@ final class HomeRetry {
         pending = false;
     }
 
-    /** Clears pending state and throttle window after Halo Home appears. */
+    /** Clears the pending request after Halo Home appears. */
     void reset() {
         pending = false;
-        lastLaunch = 0;
     }
 }

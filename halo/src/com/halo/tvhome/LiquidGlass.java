@@ -4,12 +4,9 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.os.Looper;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Liquid Glass optical refraction, chromatic dispersion, frost, and Fresnel rim engine,
@@ -88,6 +85,14 @@ final class LiquidGlass {
     /** Releases shared GLES30 resources on {@link #EXECUTOR}. */
     static void releaseGl() {
         EXECUTOR.execute(LiquidGlassGl::release);
+    }
+
+    /** Initializes EGL/GLES30 and compiles the shader off the main thread before first use. */
+    static void warmup() {
+        try {
+            EXECUTOR.execute(LiquidGlassGl::warmup);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private static Bitmap bakeInternal(Bitmap src, int refW, int refH,
@@ -218,7 +223,7 @@ final class LiquidGlass {
             float glowYDu = (optics.glowY * scale) / unit;
             float glowRadiusDu = Math.max(1.0f, (optics.glowRadius * scale) / unit);
 
-            Bitmap gpuOut = renderOnGlThread(
+            GlOutcome gl = renderOnGlThread(
                     cropBmp, outW, outH,
                     cropLeftDu, cropTopDu, cropWidthDu, cropHeightDu,
                     aroundScale, backSkip,
@@ -238,8 +243,13 @@ final class LiquidGlass {
                     optics.outlineColor, optics.outlineAlpha, outlineWidthDu,
                     ldx, ldy, optics.lightMix,
                     glowXDu, glowYDu, glowRadiusDu, optics.glowAmount);
-            if (gpuOut != null) {
-                return gpuOut;
+            if (gl.bitmap != null) {
+                return gl.bitmap;
+            }
+            if (!gl.cropAvailable) {
+                // The GL task timed out and now owns cropBmp (it recycles it on completion).
+                cropBmp = null;
+                return null;
             }
 
             int[] cropPixels = new int[targetW * targetH];
@@ -275,7 +285,18 @@ final class LiquidGlass {
         }
     }
 
-    private static Bitmap renderOnGlThread(
+    private static final class GlOutcome {
+        Bitmap bitmap;
+        boolean cropAvailable;
+    }
+
+    private static final class GlJob {
+        Bitmap bitmap;
+        boolean finished;
+        boolean abandoned;
+    }
+
+    private static GlOutcome renderOnGlThread(
             final Bitmap cropBmp, final int outW, final int outH,
             final float cropLeftDu, final float cropTopDu,
             final float cropWidthDu, final float cropHeightDu,
@@ -298,7 +319,8 @@ final class LiquidGlass {
             final float glowXDu, final float glowYDu, final float glowRadiusDu, final float glowAmount) {
         Thread cur = Thread.currentThread();
         if (cur == glThread) {
-            return LiquidGlassGl.render(
+            GlOutcome o = new GlOutcome();
+            o.bitmap = LiquidGlassGl.render(
                     cropBmp, outW, outH,
                     cropLeftDu, cropTopDu, cropWidthDu, cropHeightDu,
                     aroundScale, backSkip,
@@ -318,35 +340,83 @@ final class LiquidGlass {
                     outlineColor, outlineAlpha, outlineWidthDu,
                     lightDirX, lightDirY, lightMix,
                     glowXDu, glowYDu, glowRadiusDu, glowAmount);
+            o.cropAvailable = true;
+            return o;
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return null;
-        }
+        final GlJob job = new GlJob();
+        final Bitmap crop = cropBmp;
         try {
-            Future<Bitmap> f = EXECUTOR.submit(() -> LiquidGlassGl.render(
-                    cropBmp, outW, outH,
-                    cropLeftDu, cropTopDu, cropWidthDu, cropHeightDu,
-                    aroundScale, backSkip,
-                    cssPxPerDu, radiusDu,
-                    bevelDu, bandDu, fieldRadiusDu,
-                    refractDu, bendDepth, bendCurve,
-                    dispersion, magnify, zoom, rimShine,
-                    radialX, radialY,
-                    bezelDepthDu, bezelPullDu, bezelSplit,
-                    frost, frostBlurDu, frostMix, frostEdge,
-                    saturation, clearBlur, clearBlurEdge,
-                    lightStrength, rim, rimWidth,
-                    fresnel, inner, reflection, caustic,
-                    mirrorGain, reachedDu,
-                    tintColor, surfaceColor,
-                    borderColor, borderAlpha, borderWidthDu,
-                    outlineColor, outlineAlpha, outlineWidthDu,
-                    lightDirX, lightDirY, lightMix,
-                    glowXDu, glowYDu, glowRadiusDu, glowAmount));
-            return f.get(2500, TimeUnit.MILLISECONDS);
-        } catch (Exception ignored) {
-            return null;
+            EXECUTOR.execute(() -> {
+                Bitmap out = null;
+                try {
+                    out = LiquidGlassGl.render(
+                            crop, outW, outH,
+                            cropLeftDu, cropTopDu, cropWidthDu, cropHeightDu,
+                            aroundScale, backSkip,
+                            cssPxPerDu, radiusDu,
+                            bevelDu, bandDu, fieldRadiusDu,
+                            refractDu, bendDepth, bendCurve,
+                            dispersion, magnify, zoom, rimShine,
+                            radialX, radialY,
+                            bezelDepthDu, bezelPullDu, bezelSplit,
+                            frost, frostBlurDu, frostMix, frostEdge,
+                            saturation, clearBlur, clearBlurEdge,
+                            lightStrength, rim, rimWidth,
+                            fresnel, inner, reflection, caustic,
+                            mirrorGain, reachedDu,
+                            tintColor, surfaceColor,
+                            borderColor, borderAlpha, borderWidthDu,
+                            outlineColor, outlineAlpha, outlineWidthDu,
+                            lightDirX, lightDirY, lightMix,
+                            glowXDu, glowYDu, glowRadiusDu, glowAmount);
+                } catch (Throwable ignored) {
+                }
+                boolean abandoned;
+                synchronized (job) {
+                    job.finished = true;
+                    abandoned = job.abandoned;
+                    if (!abandoned) job.bitmap = out;
+                    job.notifyAll();
+                }
+                if (abandoned) {
+                    if (out != null && !out.isRecycled()) out.recycle();
+                    if (!crop.isRecycled()) crop.recycle();
+                }
+            });
+        } catch (RuntimeException ex) {
+            GlOutcome o = new GlOutcome();
+            o.cropAvailable = true;
+            return o;
         }
+        boolean abandoned = false;
+        synchronized (job) {
+            long deadline = System.nanoTime() + 2_500_000_000L;
+            try {
+                while (!job.finished) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0L) break;
+                    long ms = remaining / 1_000_000L;
+                    int ns = (int) (remaining - ms * 1_000_000L);
+                    job.wait(ms, ns);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            if (!job.finished) {
+                job.abandoned = true;
+                abandoned = true;
+            }
+        }
+        GlOutcome o = new GlOutcome();
+        if (abandoned) {
+            o.cropAvailable = false;
+            return o;
+        }
+        synchronized (job) {
+            o.bitmap = job.bitmap;
+        }
+        o.cropAvailable = true;
+        return o;
     }
 
     /**

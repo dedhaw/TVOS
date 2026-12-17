@@ -217,9 +217,8 @@ final class Dropdown extends FrameLayout {
         GlassOptics popOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(t, snap, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), popOptics);
-        if (snap != null) {
-            fd.bakeRefractionAsync(snap, popOptics);
-        }
+        // Small control-center tiles use the lightweight shader material rather than
+        // launching a full optical bake per tile.
         t.setBackground(fd);
         StateListDrawable fg = new StateListDrawable();
         fg.addState(new int[] {android.R.attr.state_focused}, litPx(r));

@@ -154,12 +154,24 @@ public final class Guard extends AccessibilityService {
     /** Speculatively raises the cover before leaving Halo Home so Amazon's launcher never flashes. */
     static void preCover() {
         if (paused) return;
-        Guard g = running;
+        final Guard g = running;
         if (g == null) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        Runnable r = () -> {
+            if (paused || running != g) return;
+            if (HomeActivity.inFront) {
+                // HOME pressed while already at home: reset to the top row and bounce straight
+                // back without covering the screen or waiting for Amazon Home's window event.
+                g.log("home pressed while at home");
+                HomeActivity.pressHome();
+                home(g, 0);
+                return;
+            }
             g.showPreCover();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
         } else {
-            g.handler.post(g::showPreCover);
+            g.handler.post(r);
         }
     }
 
@@ -324,7 +336,7 @@ public final class Guard extends AccessibilityService {
             }
             return;
         }
-        homeRetry.request();
+        homeRetry.request(SystemClock.uptimeMillis());
         retryHome();
     }
 
@@ -336,7 +348,10 @@ public final class Guard extends AccessibilityService {
             return;
         }
         long now = SystemClock.uptimeMillis();
-        if (homeRetry.take(now)) launchWhenCovered();
+        if (homeRetry.take(now)) {
+            log("HOME burst settled");
+            launchWhenCovered();
+        }
         long delay = homeRetry.delay(now);
         if (delay >= 0) handler.postAtTime(retry, now + delay);
     }
