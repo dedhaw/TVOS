@@ -5,8 +5,11 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.view.KeyEvent;
+import android.view.View;
+
+import java.lang.ref.WeakReference;
 
 /** Shared Liquid Glass-style surfaces: translucent fill, hairline edge, white when focused. */
 final class Glass {
@@ -23,10 +26,20 @@ final class Glass {
         return g;
     }
 
-    private static GradientDrawable rimOnly(float radiusPx, int widthPx, int color) {
-        GradientDrawable g = grad(radiusPx, new int[] {0x00000000, 0x00000000});
-        g.setStroke(widthPx, color);
-        return g;
+    private static LiquidGlassDrawable liquidWhite(float radiusDp) {
+        return new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                0xF5FFFFFF, 0xE4F2F4FA,
+                0xFFFFFFFF, 0x99FFFFFF, 0xCCFFFFFF,
+                true, false);
+    }
+
+    private static LiquidGlassDrawable settingsWhite(float radiusDp) {
+        return new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                0xFFFFFFFF, 0xFFF2F4FA,
+                0xFFFFFFFF, 0xB8FFFFFF, 0xE0FFFFFF,
+                true, false);
     }
 
     static GradientDrawable flat(float radiusDp, int fill) {
@@ -37,52 +50,54 @@ final class Glass {
         return g;
     }
 
-    /** Translucent gradient base, upper curved meniscus sheen, bottom caustic bounce and bright bevel rim. */
+    /** Translucent gradient base, warm-ivory top sheen, bottom caustic bounce, Fresnel rim, and dark hairline. */
     static Drawable panel(float radiusDp, int fill) {
-        float r = Ui.dp(radiusDp);
-        GradientDrawable base;
         int a = Color.alpha(fill);
+        int fillTop;
         if (a == 0) {
-            base = new GradientDrawable();
-            base.setCornerRadius(r);
-            base.setColor(0);
+            fillTop = 0;
         } else {
             int topA = Math.min(255, Math.round(a * 1.08f));
-            int top = (topA << 24) | (fill & 0x00FFFFFF);
-            base = grad(r, new int[] {top, fill});
+            fillTop = (topA << 24) | (fill & 0x00FFFFFF);
         }
-        GradientDrawable sheen = grad(r, new int[] {0x38FFFFFF, 0x0CFFFFFF, 0x00FFFFFF});
-        GradientDrawable caustic = grad(r, new int[] {0x00FFFFFF, 0x00FFFFFF, 0x14FFFFFF});
-        GradientDrawable rim = rimOnly(r, Math.max(1, Ui.dp(0.85f)), 0x5CFFFFFF);
-        return new LayerDrawable(new Drawable[] {base, sheen, caustic, rim});
+        return new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                fillTop, fill,
+                0x78FFFFFF, 0x2CFFFFFF, 0x52FFFFFF,
+                true, true);
     }
 
     /** Pill or circle button background (radiusDp large enough = circle). */
     static Drawable button(float radiusDp, int idleFill) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0xF0FFFFFF, 0xDEF4F4F7});
-        s.addState(new int[] {android.R.attr.state_focused}, on);
+        s.addState(new int[] {android.R.attr.state_focused}, liquidWhite(radiusDp));
         s.addState(new int[] {}, panel(radiusDp, idleFill));
+        s.setEnterFadeDuration(120);
+        s.setExitFadeDuration(120);
         return s;
     }
 
     /**
      * Apple-style list highlight: not flat white but a slightly translucent, softly graded
-     * white, so the frosted panel still faintly shows through.
+     * liquid white, so the frosted panel still faintly shows through.
      */
     static Drawable softRow(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0xF0FFFFFF, 0xDEF4F4F7});
-        s.addState(new int[] {android.R.attr.state_focused}, on);
+        s.addState(new int[] {android.R.attr.state_focused}, liquidWhite(radiusDp));
         s.addState(new int[] {}, new ColorDrawable(0));
+        s.setEnterFadeDuration(120);
+        s.setExitFadeDuration(120);
         return s;
     }
 
     /** Translucent glass platter shown only under a focused glyph button. */
     static Drawable focusPlatter(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = grad(Ui.dp(radiusDp), new int[] {0x5CFFFFFF, 0x36FFFFFF});
-        on.setStroke(Math.max(1, Ui.dp(0.75f)), 0x66FFFFFF);
+        LiquidGlassDrawable on = new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                0x62FFFFFF, 0x34FFFFFF,
+                0xB8FFFFFF, 0x42FFFFFF, 0x80FFFFFF,
+                true, true);
         s.addState(new int[] {android.R.attr.state_focused}, on);
         s.addState(new int[] {}, new ColorDrawable(0));
         s.setEnterFadeDuration(160);
@@ -100,9 +115,17 @@ final class Glass {
         return on;
     }
 
+    private static LiquidGlassDrawable glassLitDrawable(float radiusDp) {
+        return new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                0x96FFFFFF, 0x5EFFFFFF,
+                0xE6FFFFFF, 0x58FFFFFF, 0xA8FFFFFF,
+                true, true);
+    }
+
     static Drawable glassButton(float radiusDp, int idleFill) {
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[] {android.R.attr.state_focused}, glassLit(radiusDp));
+        s.addState(new int[] {android.R.attr.state_focused}, glassLitDrawable(radiusDp));
         s.addState(new int[] {}, panel(radiusDp, idleFill));
         s.setEnterFadeDuration(120);
         s.setExitFadeDuration(120);
@@ -111,7 +134,7 @@ final class Glass {
 
     static Drawable glassRow(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[] {android.R.attr.state_focused}, glassLit(radiusDp));
+        s.addState(new int[] {android.R.attr.state_focused}, glassLitDrawable(radiusDp));
         s.addState(new int[] {}, new ColorDrawable(0));
         s.setEnterFadeDuration(120);
         s.setExitFadeDuration(120);
@@ -120,15 +143,13 @@ final class Glass {
 
     /** Layered Liquid Glass card for the Settings UI: crisp bright white on focus. */
     static Drawable settingsCard(float radiusDp) {
-        float r = Ui.dp(radiusDp);
         StateListDrawable s = new StateListDrawable();
-        Drawable idle = new LayerDrawable(new Drawable[] {
-                grad(r, new int[] {0x22FFFFFF, 0x14FFFFFF}),
-                grad(r, new int[] {0x24FFFFFF, 0x00FFFFFF, 0x00FFFFFF}),
-                rimOnly(r, Math.max(1, Ui.dp(0.75f)), 0x42FFFFFF)
-        });
-        GradientDrawable on = grad(r, new int[] {0xFFFFFFFF, 0xFFF2F4FA});
-        s.addState(new int[] {android.R.attr.state_focused}, on);
+        LiquidGlassDrawable idle = new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                0x5C282828, 0x3E282828,
+                0x73FFFFFF, 0x26FFFFFF, 0x4DFFFFFF,
+                true, true);
+        s.addState(new int[] {android.R.attr.state_focused}, settingsWhite(radiusDp));
         s.addState(new int[] {}, idle);
         s.setEnterFadeDuration(140);
         s.setExitFadeDuration(140);
@@ -137,16 +158,14 @@ final class Glass {
 
     /** Category rail row: transparent idle, layered glass wash when active, crisp white when focused. */
     static Drawable settingsCategory(float radiusDp, boolean active) {
-        float r = Ui.dp(radiusDp);
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = grad(r, new int[] {0xFFFFFFFF, 0xFFF2F4FA});
-        s.addState(new int[] {android.R.attr.state_focused}, on);
+        s.addState(new int[] {android.R.attr.state_focused}, settingsWhite(radiusDp));
         if (active) {
-            Drawable activeFill = new LayerDrawable(new Drawable[] {
-                    grad(r, new int[] {0x26FFFFFF, 0x18FFFFFF}),
-                    grad(r, new int[] {0x22FFFFFF, 0x00FFFFFF, 0x00FFFFFF}),
-                    rimOnly(r, Math.max(1, Ui.dp(0.75f)), 0x48FFFFFF)
-            });
+            LiquidGlassDrawable activeFill = new LiquidGlassDrawable(
+                    Ui.dp(radiusDp),
+                    0x6E2E2E32, 0x4D282828,
+                    0x78FFFFFF, 0x2CFFFFFF, 0x54FFFFFF,
+                    true, true);
             s.addState(new int[] {}, activeFill);
         } else {
             s.addState(new int[] {}, new ColorDrawable(0));
@@ -159,21 +178,63 @@ final class Glass {
     /** Row highlight used in lists: transparent until focused. */
     static Drawable row(float radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = new GradientDrawable();
-        on.setCornerRadius(Ui.dp(radiusDp));
-        on.setColor(0xFFFFFFFF);
-        s.addState(new int[] {android.R.attr.state_focused}, on);
+        s.addState(new int[] {android.R.attr.state_focused}, settingsWhite(radiusDp));
         s.addState(new int[] {}, new ColorDrawable(0));
+        s.setEnterFadeDuration(120);
+        s.setExitFadeDuration(120);
         return s;
     }
 
     /**
-     * tvOS focus: the highlight grows slightly and lifts off the glass on a soft shadow.
-     * The shadow follows the background's outline, so idle (transparent) rows cast none.
+     * tvOS focus: the highlight grows slightly with out-of-phase liquid wobble and lifts off the
+     * glass on a soft shadow while driving focus light and press glow on any LiquidGlassDrawable.
      */
-    static void lift(android.view.View v, float scale) {
-        v.setOnFocusChangeListener((x, f) -> x.animate().scaleX(f ? scale : 1f).scaleY(f ? scale : 1f)
-                .translationZ(f ? Ui.dp(2) : 0).setDuration(180).setInterpolator(AppTile.EASE).start());
+    static void lift(View v, float scale) {
+        interactive(v, scale, true, null);
+    }
+
+    static GlassSpring.WobbleController interactive(View v, float hoverScale, boolean enablePressGlow) {
+        return interactive(v, hoverScale, enablePressGlow, null);
+    }
+
+    static GlassSpring.WobbleController interactive(View v, float hoverScale, boolean enablePressGlow,
+                                                    View.OnFocusChangeListener extraFocus) {
+        if (v == null) return null;
+        float liftDp = hoverScale > 1.01f ? 3f : 1.5f;
+        final WeakReference<View> viewRef = new WeakReference<>(v);
+        final GlassSpring.WobbleController ctrl = GlassSpring.WobbleController.attach(
+                v, hoverScale, liftDp,
+                (scaleX, scaleY, press, glow, light) -> {
+                    View view = viewRef.get();
+                    if (view == null) return;
+                    LiquidGlassDrawable lg = LiquidGlassDrawable.findIn(view.getBackground());
+                    if (lg != null) {
+                        lg.setGlow(glow);
+                        lg.setLight(light);
+                    }
+                });
+        v.setOnFocusChangeListener((view, hasFocus) -> {
+            ctrl.setFocused(hasFocus);
+            if (extraFocus != null) {
+                extraFocus.onFocusChange(view, hasFocus);
+            }
+        });
+        if (enablePressGlow) {
+            v.setOnKeyListener((view, keyCode, event) -> {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && event.getRepeatCount() == 0
+                        && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                        || keyCode == KeyEvent.KEYCODE_ENTER
+                        || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    ctrl.pulsePress();
+                }
+                return false;
+            });
+        }
+        if (v.hasFocus()) {
+            ctrl.setFocused(true);
+        }
+        return ctrl;
     }
 
     private Glass() {}
