@@ -6,6 +6,23 @@ Use `make wallpaper FILE=<path>` for a still, or `make video-wallpaper FILE=<pat
 video. When `ffmpeg` is installed, the video target converts it to muted 1080p H.264 for Fire OS 7
 and Android 9.
 
+## Apple aerials and stills (local install)
+
+Apple’s animated aerials and stills are not packaged with Halo Home (Apple media). To install
+them for personal use on the TV, run:
+
+```sh
+make apple-wallpapers
+# or: ./install-apple-wallpapers.sh [--videos] [--stills]
+```
+
+The script downloads five aerials (Mac Blue, Tahoe Day, California to Vegas, Hawaii and
+Africa Night), transcodes each to 1080p H.264 with `ffmpeg` (falling back to `avconvert`),
+pushes them to the TV, and converts ten stills from `/System/Library/Desktop Pictures`
+(iMac Blue/Green/Orange/Pink/Purple/Silver/Yellow, Mac Yellow, Sonoma and Radial Sky Blue)
+to 1920px JPEG. Downloaded files are cached in `~/.cache/halo-apple-wallpapers/` and the
+stills are converted locally; nothing is committed to this repository.
+
 ## Animated options
 
 - [Ultra-High-Definition Video from the International Space Station](https://svs.gsfc.nasa.gov/30623/)
