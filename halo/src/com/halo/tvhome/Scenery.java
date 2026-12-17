@@ -113,6 +113,68 @@ final class Scenery {
         }
     }
 
+    /**
+     * A picker thumbnail at least {@code w}x{@code h}, decoded near that size instead of at full
+     * resolution and kept on disk so reopening the picker is quick. Null if it can't be read.
+     */
+    static Bitmap thumb(Context c, String name, int w, int h) {
+        boolean video = name.startsWith("Video: ");
+        if (!video && !name.startsWith("Photo: ")) return null;
+        File dir = c.getExternalFilesDir("wallpapers");
+        File src = video ? videoFile(c, name) : dir == null ? null : new File(dir, name.substring(7));
+        if (src == null || !src.isFile()) return null;
+
+        File cacheDir = new File(c.getCacheDir(), "wallpaper-thumbs");
+        File cached = new File(cacheDir, Integer.toHexString(src.getPath().hashCode()) + "-"
+                + src.length() + "-" + src.lastModified() + "-" + w + "x" + h + ".jpg");
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inPreferredConfig = Bitmap.Config.RGB_565;
+        Bitmap b = cached.isFile() ? BitmapFactory.decodeFile(cached.getPath(), o) : null;
+        if (b != null) return b;
+
+        b = video ? videoThumb(src, w, h) : photoThumb(src, w, h);
+        if (b == null) return null;
+        File tmp = new File(cacheDir, cached.getName() + ".tmp");
+        boolean ok = false;
+        if (cacheDir.isDirectory() || cacheDir.mkdirs()) {
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                ok = b.compress(Bitmap.CompressFormat.JPEG, 88, out);
+            } catch (java.io.IOException ignored) {
+            }
+            if (!ok || !tmp.renameTo(cached)) tmp.delete();
+        }
+        return b;
+    }
+
+    private static Bitmap photoThumb(File f, int w, int h) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getPath(), o);
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+        int sample = 1;
+        while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2;
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = sample;
+        o.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeFile(f.getPath(), o);
+    }
+
+    private static Bitmap videoThumb(File f, int w, int h) {
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(f.getPath());
+            Bitmap b = mmr.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w, h);
+            return b != null ? b : mmr.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w, h);
+        } catch (RuntimeException e) {
+            return null;
+        } finally {
+            try {
+                mmr.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private static Bitmap photo(Context c, String file) {
         if (c == null || file == null || file.isEmpty()) return null;
         File dir = c.getExternalFilesDir("wallpapers");

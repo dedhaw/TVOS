@@ -2,16 +2,13 @@ package com.halo.tvhome;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -29,17 +26,12 @@ final class AppTile extends View {
 
     private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint bmpFocus = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
-    private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint focusEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint prismEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint gloss = new Paint();
-    private final Paint causticPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pressGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Matrix sheenMatrix = new Matrix();
+    private final Paint light = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF rect = new RectF();
-    private final Path clipPath = new Path(), edgePath = new Path(), prismPath = new Path();
+    private final Path clipPath = new Path();
     private final float radius = Ui.dp(GridPanel.TILE_RADIUS);
     private final GlassSpring.WobbleController wobble;
+    private TileLight lights;
     private float glow;
     private float pressGlow;
     private boolean keyDownPulsed;
@@ -68,12 +60,6 @@ final class AppTile extends View {
         // a subtle resting elevation floats tiles above the glass dock and grid, rising on focus.
         setElevation(Ui.dp(6));
         setCameraDistance(9000 * Ui.density);
-        edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
-        focusEdge.setStyle(Paint.Style.STROKE);
-        focusEdge.setStrokeWidth(edge.getStrokeWidth());
-        prismEdge.setStyle(Paint.Style.STROKE);
-        prismEdge.setStrokeWidth(Math.max(1, Ui.dp(1f)));
         wobble = GlassSpring.WobbleController.attach(this, GridPanel.FOCUS_SCALE, 24f,
                 (scaleX, scaleY, press, pressGlowLevel, light) -> {
                     if (glow != light || pressGlow != pressGlowLevel) {
@@ -93,36 +79,12 @@ final class AppTile extends View {
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         if (w <= 0 || h <= 0) return;
         Squircle.set(clipPath, 0, 0, w, h, radius);
-        float in = edge.getStrokeWidth() * 0.5f;
-        Squircle.set(edgePath, in, in, w - in, h - in, Math.max(0f, radius - in));
-        float in2 = in + prismEdge.getStrokeWidth() * 0.5f;
-        Squircle.set(prismPath, in2, in2, w - in2, h - in2, Math.max(0f, radius - in2));
         invalidateOutline();
-        gloss.setShader(new RadialGradient(0, 0, w * 0.85f,
-                new int[] {0x6BFFFFFF, 0x26FFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
-                Shader.TileMode.CLAMP));
-        edge.setShader(new LinearGradient(0, 0, w * 0.45f, h,
-                new int[] {0x73FFFFFF, 0x26FFFFFF, 0x33000000}, new float[] {0f, 0.5f, 1f},
-                Shader.TileMode.CLAMP));
-        focusEdge.setShader(new LinearGradient(0, 0, w * 0.45f, h,
-                new int[] {0xF2FFFFFF, 0x55FFFFFF, 0x99FFFFFF}, new float[] {0f, 0.5f, 1f},
-                Shader.TileMode.CLAMP));
-        prismEdge.setShader(new LinearGradient(0, 0, w * 0.65f, h,
-                new int[] {0x55A8E8FF, 0x00FFFFFF, 0x44FFD8B0}, new float[] {0f, 0.5f, 1f},
-                Shader.TileMode.CLAMP));
-        causticPaint.setShader(new LinearGradient(
-                0f, h - Math.max(1f, h * 0.28f), 0f, h,
-                new int[] {0x00FFFFFF, 0x28FFEBD8},
-                new float[] {0f, 1f}, Shader.TileMode.CLAMP));
-        RadialGradient pressGlowShader = new RadialGradient(
-                0f, 0f, 1f,
-                new int[] {0x88FFFFFF, 0x38FFFFFF, 0x00FFFFFF},
-                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP);
-        sheenMatrix.setScale(Math.max(1f, w * 0.58f), Math.max(1f, h * 0.72f));
-        sheenMatrix.postTranslate(w * 0.5f, h * 0.5f);
-        pressGlowShader.setLocalMatrix(sheenMatrix);
-        pressGlowPaint.setShader(pressGlowShader);
-        placeLight(0f);
+        lights = TileLight.get(w, h, radius, prism());
+    }
+
+    private static boolean prism() {
+        return GlassConfig.dispersion() && !GlassConfig.lighterMode();
     }
 
     @Override
@@ -142,13 +104,6 @@ final class AppTile extends View {
         invalidate();
     }
 
-    /** Light position for sway phase t (radians): above centre, drifting side to side. */
-    private void placeLight(float t) {
-        int w = getWidth(), h = getHeight();
-        sheenMatrix.setTranslate(w * (0.5f + 0.16f * (float) Math.sin(t)), -h * (0.12f + 0.06f * (float) Math.cos(t)));
-        if (gloss.getShader() != null) gloss.getShader().setLocalMatrix(sheenMatrix);
-    }
-
     @Override
     protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
@@ -165,30 +120,20 @@ final class AppTile extends View {
                 c.drawBitmap(app.art, null, rect, bmp);
             }
         }
-        if (g > 0f) {
-            int gAlpha = Math.round(255 * g);
-            gloss.setAlpha(gAlpha);
-            c.drawPath(clipPath, gloss);
-            causticPaint.setAlpha(gAlpha);
-            c.drawPath(clipPath, causticPaint);
+        if (w <= 0 || h <= 0) return;
+        boolean prism = prism();
+        if (lights == null || !lights.matches(w, h, radius, prism)) {
+            lights = TileLight.get(w, h, radius, prism);  // only after a glass setting changes
         }
-        if (pressGlow > 0.002f) {
-            float pg = Math.min(1f, pressGlow);
-            pressGlowPaint.setAlpha(Math.round(255 * pg));
-            c.drawPath(clipPath, pressGlowPaint);
-        }
-        if (g < 1f) {
-            edge.setAlpha(Math.round(255 * (1f - g)));
-            c.drawPath(edgePath, edge);
-        }
-        if (g > 0f) {
-            focusEdge.setAlpha(Math.round(255 * g));
-            c.drawPath(edgePath, focusEdge);
-            if (GlassConfig.dispersion() && !GlassConfig.lighterMode()) {
-                prismEdge.setAlpha(Math.round(255 * g));
-                c.drawPath(prismPath, prismEdge);
-            }
-        }
+        drawLight(c, lights.focus, g);
+        drawLight(c, lights.press, Math.min(1f, pressGlow));
+        drawLight(c, lights.rest, 1f - g);
+    }
+
+    private void drawLight(Canvas c, Bitmap layer, float level) {
+        if (level <= 0.002f) return;
+        light.setAlpha(Math.round(255 * level));
+        c.drawBitmap(layer, null, rect, light);
     }
 
     @Override
@@ -230,7 +175,6 @@ final class AppTile extends View {
                 .setDuration(light ? 110 : (gained ? 220 : 120)).setInterpolator(EASE).start();
         // No continuous sway: with a button remote there is no thumb to follow, and an endless
         // animation keeps the TV GPU busy, which delayed every remote press.
-        placeLight(0f);
     }
 
     @Override

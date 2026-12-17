@@ -1812,6 +1812,7 @@ public class HomeActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        lastKeyAt = android.os.SystemClock.uptimeMillis();
         if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
             if (wallpaperPicker.handleKeyEvent(e)) return true;
             int dir = direction(e.getKeyCode());
@@ -2057,11 +2058,21 @@ public class HomeActivity extends Activity
         ui.postDelayed(snapRefreshTask, 140);
     }
 
+    private static final long SNAP_IDLE_MS = 600;
+    private long lastKeyAt;
+
     private final Runnable snapRefreshTask = new Runnable() {
         @Override
         public void run() {
             if (!snapDirty || snapBuilding || isFinishing() || isDestroyed()) return;
             if (anyOverlayOpen() || inputsActive) return;
+            // The capture reads back the video and draws the screen on this thread; wait for a
+            // pause in remote presses rather than dropping frames in the middle of navigation.
+            if (android.os.SystemClock.uptimeMillis() - lastKeyAt < SNAP_IDLE_MS) {
+                ui.removeCallbacks(this);
+                ui.postDelayed(this, SNAP_IDLE_MS);
+                return;
+            }
             snapBuilding = true;
             final int version = snapVersion;
             final Bitmap raw = captureHomeSnapshot();
