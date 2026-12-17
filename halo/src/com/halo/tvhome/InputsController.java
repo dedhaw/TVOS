@@ -8,14 +8,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Outline;
-import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
 import android.media.tv.TvContract;
@@ -1294,22 +1289,12 @@ final class InputsController {
         return Color.argb(a, r, g, b);
     }
 
-    /**
-     * tvOS-style input card matching {@link AppTile}: resting positive elevation above the dock,
-     * zero-allocation {@code onDraw} rounded glass surface, lockstep background + foreground
-     * focus transition (no StateListDrawable crossfade flash), and spring lift/pull/nudge.
-     */
+    /** tvOS-style input card using the same Liquid Glass surface as the rest of the launcher. */
     private final class InputCard extends LinearLayout {
         private static final int FG_IDLE = 0xFFFFFFFF;
         private static final int FG_FOCUSED = 0xFF101318;
 
         private final float radius = Ui.dp(14);
-        private final Paint idleFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint idleSheen = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint idleRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint focusFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint focusRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
         private final ImageView icon;
         private final TextView label;
         private float glow;
@@ -1320,11 +1305,11 @@ final class InputsController {
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER);
             setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
-            setWillNotDraw(false);
             setClipChildren(false);
             setClipToPadding(false);
             setFocusable(true);
             setClickable(true);
+            setBackground(Glass.button(14, 0xE0161B26));
             setElevation(Ui.dp(6));
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override
@@ -1332,11 +1317,6 @@ final class InputsController {
                     o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
                 }
             });
-
-            idleRim.setStyle(Paint.Style.STROKE);
-            idleRim.setStrokeWidth(Math.max(1f, Ui.dp(0.75f)));
-            focusRim.setStyle(Paint.Style.STROKE);
-            focusRim.setStrokeWidth(Math.max(1f, Ui.dp(0.75f)));
 
             icon = new ImageView(c);
             icon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
@@ -1352,53 +1332,6 @@ final class InputsController {
             LayoutParams llp = new LayoutParams(MATCH, WRAP);
             llp.topMargin = Ui.dp(7);
             addView(label, llp);
-        }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int ow, int oh) {
-            if (w <= 0 || h <= 0) return;
-            idleFill.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[] {0xE0161B26, 0xEE10141E}, null, Shader.TileMode.CLAMP));
-            idleSheen.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[] {0x24FFFFFF, 0x00FFFFFF, 0x00FFFFFF},
-                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-            idleRim.setShader(new LinearGradient(0, 0, w * 0.45f, h,
-                    new int[] {0x73FFFFFF, 0x26FFFFFF, 0x33000000},
-                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-            focusFill.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[] {0xFFFFFFFF, 0xFFF2F4FA}, null, Shader.TileMode.CLAMP));
-            focusRim.setShader(new LinearGradient(0, 0, w * 0.45f, h,
-                    new int[] {0xF2FFFFFF, 0x55FFFFFF, 0x99FFFFFF},
-                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            int w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            float g = Math.max(0f, Math.min(1f, glow));
-            rect.set(0, 0, w, h);
-            if (g < 1f) {
-                int a = Math.round(255 * (1f - g));
-                idleFill.setAlpha(a);
-                idleSheen.setAlpha(a);
-                c.drawRoundRect(rect, radius, radius, idleFill);
-                c.drawRoundRect(rect, radius, radius, idleSheen);
-            }
-            if (g > 0f) {
-                focusFill.setAlpha(Math.round(255 * g));
-                c.drawRoundRect(rect, radius, radius, focusFill);
-            }
-            float in = idleRim.getStrokeWidth() * 0.5f;
-            rect.inset(in, in);
-            if (g < 1f) {
-                idleRim.setAlpha(Math.round(255 * (1f - g)));
-                c.drawRoundRect(rect, radius, radius, idleRim);
-            }
-            if (g > 0f) {
-                focusRim.setAlpha(Math.round(255 * g));
-                c.drawRoundRect(rect, radius, radius, focusRim);
-            }
         }
 
         void prepareArrival(int dir) {
@@ -1438,7 +1371,6 @@ final class InputsController {
                 int fg = blendColor(FG_IDLE, FG_FOCUSED, glow);
                 icon.setImageTintList(ColorStateList.valueOf(fg));
                 label.setTextColor(fg);
-                invalidate();
             });
             glowAnim.start();
         }
