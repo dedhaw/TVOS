@@ -24,6 +24,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -431,31 +432,36 @@ final class HomeSettings extends FrameLayout {
 
     private void wallpaperRows() {
         List<String> names = Scenery.all(getContext());
-        String current = prefs.getString("wallpaper", "Coast");
+        String current = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
+        GridLayout grid = new GridLayout(getContext());
+        grid.setColumnCount(3);
+        grid.setUseDefaultMargins(false);
+        grid.setPadding(0, 0, 0, Ui.dp(6));
         for (int i = 0; i < names.size(); i++) {
             final String name = names.get(i);
             final boolean selected = name.equals(current);
-            LinearLayout row = new LinearLayout(getContext());
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
-            row.setFocusable(true);
-            row.setClickable(true);
-            row.setBackground(Glass.settingsCard(14));
-            row.setOnClickListener(v -> {
+            FrameLayout tile = new FrameLayout(getContext());
+            tile.setFocusable(true);
+            tile.setClickable(true);
+            tile.setBackground(Glass.settingsCard(14));
+            tile.setOnClickListener(v -> {
                 prefs.edit().putString("wallpaper", name).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
                 host.onWallpaperSelected(name);
                 rebuildPane();
                 status("Wallpaper: " + prettyWallpaper(name));
             });
+
             ImageView thumb = new ImageView(getContext());
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             thumb.setBackground(new GradientDrawable());
             ((GradientDrawable) thumb.getBackground()).setCornerRadius(Ui.dp(8));
             ((GradientDrawable) thumb.getBackground()).setColor(0x26FFFFFF);
-            thumb.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(27)));
+            thumb.setPadding(0, 0, 0, 0);
+            FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(-1, -1);
+            thumbLp.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(26));
+            tile.addView(thumb, thumbLp);
             loadThumb(name, thumb);
-            row.addView(thumb);
+
             TextView label = new TextView(getContext());
             label.setText(prettyWallpaper(name));
             label.setDuplicateParentStateEnabled(true);
@@ -464,20 +470,34 @@ final class HomeSettings extends FrameLayout {
             label.setTypeface(Ui.font(600));
             label.setSingleLine(true);
             label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setPadding(Ui.dp(12), 0, 0, 0);
-            row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(Ui.dp(4), 0, Ui.dp(4), Ui.dp(4));
+            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(-1, Ui.dp(20), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            tile.addView(label, labelLp);
+
             if (selected) {
                 ImageView check = new ImageView(getContext());
                 check.setImageResource(R.drawable.ic_check);
                 check.setImageTintList(android.content.res.ColorStateList.valueOf(0xFF30D158));
-                check.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
-                row.addView(check);
+                GradientDrawable checkBg = new GradientDrawable();
+                checkBg.setShape(GradientDrawable.OVAL);
+                checkBg.setColor(0xB3000000);
+                check.setBackground(checkBg);
+                check.setPadding(Ui.dp(3), Ui.dp(3), Ui.dp(3), Ui.dp(3));
+                FrameLayout.LayoutParams checkLp = new FrameLayout.LayoutParams(Ui.dp(22), Ui.dp(22), Gravity.TOP | Gravity.END);
+                checkLp.setMargins(0, Ui.dp(10), Ui.dp(10), 0);
+                tile.addView(check, checkLp);
             }
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.bottomMargin = Ui.dp(6);
-            paneCards.addView(row, rlp);
-            paneRows.add(row);
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.columnSpec = GridLayout.spec(i % 3, 1f);
+            lp.width = 0;
+            lp.height = Ui.dp(118);
+            lp.setMargins(Ui.dp(5), Ui.dp(5), Ui.dp(5), Ui.dp(5));
+            grid.addView(tile, lp);
+            paneRows.add(tile);
         }
+        grid.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        paneCards.addView(grid);
     }
 
     private void loadThumb(String name, ImageView iv) {
@@ -485,7 +505,7 @@ final class HomeSettings extends FrameLayout {
             try {
                 Bitmap b = Scenery.load(getContext(), name);
                 if (b == null) return;
-                Bitmap small = Bitmap.createScaledBitmap(b, 96, 54, true);
+                Bitmap small = Bitmap.createScaledBitmap(b, 288, 162, true);
                 if (b != small) b.recycle();
                 ui.post(() -> iv.setImageBitmap(small));
             } catch (Exception ignored) {

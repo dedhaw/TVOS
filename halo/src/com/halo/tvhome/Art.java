@@ -18,9 +18,8 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
-/** Builds tile artwork, blurred backdrops and the procedural wallpapers. */
+/** Builds tile artwork, blurred backdrops and screen-scaled backdrops. */
 final class Art {
-    static final String[] WALLPAPERS = {"Midnight", "Aurora", "Ocean", "Ember", "Graphite"};
 
     /**
      * Android banners are 16:9 but tvOS icons are 5:3, so the banner is fitted to the width and
@@ -449,43 +448,6 @@ final class Art {
 
     private static int idx(int line, int i, int w, boolean horizontal) {
         return horizontal ? line * w + i : i * w + line;
-    }
-
-    static Bitmap wallpaper(String name, int w, int h) {
-        int bg0, bg1;
-        int[][] blobs; // x%, y%, radius%, color
-        switch (name) {
-            case "Aurora":
-                bg0 = 0xFF04121A; bg1 = 0xFF020407;
-                blobs = new int[][] {{20, 15, 70, 0x9900B894}, {75, 25, 60, 0x886C5CE7}, {50, 90, 60, 0x55009DB0}};
-                break;
-            case "Ocean":
-                bg0 = 0xFF031B33; bg1 = 0xFF01060E;
-                blobs = new int[][] {{25, 20, 70, 0x990A84FF}, {85, 70, 60, 0x6600C7BE}, {50, 110, 70, 0x55203AFF}};
-                break;
-            case "Ember":
-                bg0 = 0xFF1E0905; bg1 = 0xFF070202;
-                blobs = new int[][] {{25, 20, 70, 0x99FF6B2C}, {80, 35, 55, 0x77FF2D55}, {55, 100, 70, 0x55FF9F0A}};
-                break;
-            case "Graphite":
-                bg0 = 0xFF26262A; bg1 = 0xFF0B0B0C;
-                blobs = new int[][] {{30, 10, 70, 0x33FFFFFF}, {85, 80, 60, 0x228E8E93}};
-                break;
-            default: // Midnight
-                bg0 = 0xFF0B1030; bg1 = 0xFF020208;
-                blobs = new int[][] {{20, 10, 70, 0x885E5CE6}, {85, 35, 60, 0x66BF5AF2}, {45, 105, 70, 0x55147EFB}};
-        }
-        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
-        p.setShader(new LinearGradient(0, 0, 0, h, bg0, bg1, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h, p);
-        for (int[] bl : blobs) {
-            float cx = w * bl[0] / 100f, cy = h * bl[1] / 100f, rad = w * bl[2] / 100f;
-            p.setShader(new RadialGradient(cx, cy, rad, bl[3], bl[3] & 0x00FFFFFF, Shader.TileMode.CLAMP));
-            c.drawCircle(cx, cy, rad, p);
-        }
-        return b;
     }
 
     private Art() {}
