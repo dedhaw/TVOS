@@ -33,6 +33,7 @@ final class FrostDrawable extends Drawable {
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint topCatchlight = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final BitmapShader shader;
+    private final Bitmap frostBmp;
     private Bitmap refractedBmp;
     private float bakedAspect;
     private BitmapShader refractedShader;
@@ -46,6 +47,7 @@ final class FrostDrawable extends Drawable {
     private int innerShadowColor;
     private boolean clearPill;
     private boolean prismatic;
+    private boolean released;
     private final Matrix m = new Matrix();
     private final RectF r = new RectF();
     private final int[] loc = new int[2];
@@ -65,6 +67,7 @@ final class FrostDrawable extends Drawable {
         this.radius = radius;
         this.washTop = washTop;
         this.washBottom = washBottom;
+        frostBmp = snapshot;
         shader = snapshot == null ? null
                 : new BitmapShader(snapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         scale = snapshot == null ? 1f
@@ -90,12 +93,35 @@ final class FrostDrawable extends Drawable {
 
     /** Sets a baked optical-lens refraction bitmap for this surface, or null to fall back to blur. */
     void setRefracted(Bitmap b) {
+        if (released) {
+            if (b != null && !b.isRecycled()) b.recycle();
+            return;
+        }
+        final Bitmap prev = refractedBmp;
         refractedBmp = b;
         bakedAspect = (b != null && b.getHeight() > 0) ? b.getWidth() / (float) b.getHeight() : 0f;
         refractedShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         refracted.setShader(refractedShader);
         refracted.setAlpha(alpha);
         invalidateSelf();
+        if (prev != b) recycleSafely(prev);
+    }
+
+    /** Marks this drawable released and recycles any held refraction bitmap. */
+    void releaseRefracted() {
+        released = true;
+        final Bitmap prev = refractedBmp;
+        refractedBmp = null;
+        bakedAspect = 0f;
+        refractedShader = null;
+        refracted.setShader(null);
+        recycleSafely(prev);
+    }
+
+    private void recycleSafely(final Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return;
+        if (host.isAttachedToWindow()) host.post(() -> { if (!bmp.isRecycled()) bmp.recycle(); });
+        else bmp.recycle();
     }
 
     /** Enables or disables the chromatic dispersion prism rim. */
@@ -139,8 +165,11 @@ final class FrostDrawable extends Drawable {
                         snapshot, sw, sh, left, top, w, h, radius, clarity, clearPill, dispersion);
                 if (baked != null) {
                     host.post(() -> {
-                        if (host.isAttachedToWindow()) setRefracted(baked);
-                        else baked.recycle();
+                        android.graphics.drawable.Drawable bg = host.getBackground();
+                        boolean active = !released && host.isAttachedToWindow()
+                                && (bg == FrostDrawable.this || !(bg instanceof FrostDrawable));
+                        if (active) setRefracted(baked);
+                        else if (!baked.isRecycled()) baked.recycle();
                     });
                 }
             });
@@ -198,7 +227,7 @@ final class FrostDrawable extends Drawable {
             m.postTranslate(r.left, r.top);
             refractedShader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, refracted);
-        } else if (shader != null) {
+        } else if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
             // Resting position on screen (ignoring slide-in translation), so the glass
             // shows what will be behind it once it settles.
             host.getLocationOnScreen(loc);

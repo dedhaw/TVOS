@@ -56,6 +56,9 @@ public class HomeActivity extends Activity
     /** Now-playing artwork backdrop, between the wallpaper and the frost. */
     private ImageView bgArt;
     private Bitmap wallpaperDock;
+    private Bitmap glassSharp;
+    private Runnable pendingCrossfade;
+    private Bitmap pendingCrossfadeBmp;
     private int lastDockL, lastDockT, lastDockW, lastDockH;
     private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
     private boolean barExpanded;
@@ -140,9 +143,52 @@ public class HomeActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        glassGen.incrementAndGet();
+        ui.removeCallbacksAndMessages(null);
+        pendingCrossfade = null;
         unregisterReceiver(packages);
         unregisterReceiver(ticks);
         if (fx != null) fx.release();
+        if (videoBg != null) videoBg.pause();
+        if (grid != null && grid.dock != null) {
+            grid.dock.setFrost(null);
+            grid.dock.clearRefracted();
+        }
+        releaseFrostBackground(weather);
+        releaseFrostBackground(controlBar);
+        if (bgSharp != null) bgSharp.setImageDrawable(null);
+        if (bgFrost != null) bgFrost.setImageDrawable(null);
+        if (bgArt != null) bgArt.setImageDrawable(null);
+        final Bitmap w = wallpaper;
+        final Bitmap ws = wallpaperSoft;
+        final Bitmap wd = wallpaperDock;
+        final Bitmap pc = pendingCrossfadeBmp;
+        final List<Bitmap> artBmps = new ArrayList<>();
+        for (Bitmap[] pair : artCache.values()) {
+            if (pair == null) continue;
+            for (Bitmap b : pair) if (b != null) artBmps.add(b);
+        }
+        artCache.clear();
+        wallpaper = null;
+        wallpaperSoft = null;
+        wallpaperDock = null;
+        pendingCrossfadeBmp = null;
+        glassSharp = null;
+        if (!worker.isShutdown()) {
+            try {
+                worker.execute(() -> {
+                    recycleNow(w, ws, wd, pc);
+                    for (Bitmap b : artBmps) recycleNow(b);
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                recycleNow(w, ws, wd, pc);
+                for (Bitmap b : artBmps) recycleNow(b);
+            }
+            worker.shutdown();
+        } else {
+            recycleNow(w, ws, wd, pc);
+            for (Bitmap b : artBmps) recycleNow(b);
+        }
         super.onDestroy();
     }
 
@@ -179,6 +225,15 @@ public class HomeActivity extends Activity
         inFront = false;
         if (videoBg != null) videoBg.pause();
         super.onPause();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if ((level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL)
+                && !inFront && videoBg != null) {
+            videoBg.pause();
+        }
     }
 
     @Override
@@ -418,11 +473,14 @@ public class HomeActivity extends Activity
         if (artKey != null && bgArt.getDrawable() instanceof android.graphics.drawable.BitmapDrawable) {
             sharp = ((android.graphics.drawable.BitmapDrawable) bgArt.getDrawable()).getBitmap();
         }
+        glassSharp = sharp;
         float r = Ui.dp(ControlBar.HEIGHT / 2f);
         int bgAlpha = controlBar.getBackground() != null ? controlBar.getBackground().getAlpha() : 255;
         int cl = GlassConfig.clarity();
         int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
         int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+        android.graphics.drawable.Drawable oldW = weather.getBackground();
+        android.graphics.drawable.Drawable oldB = controlBar.getBackground();
         FrostDrawable wfd = new FrostDrawable(weather, sharp, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
         wfd.setRefracted(weatherLens);
@@ -432,6 +490,8 @@ public class HomeActivity extends Activity
         bfd.setRefracted(barLens);
         controlBar.setBackground(bfd);
         controlBar.getBackground().setAlpha(bgAlpha);
+        if (oldW instanceof FrostDrawable) ((FrostDrawable) oldW).releaseRefracted();
+        if (oldB instanceof FrostDrawable) ((FrostDrawable) oldB).releaseRefracted();
     }
 
     /** Rebuilds the dock frost + baked optical lens refraction off the main thread. */
@@ -470,7 +530,7 @@ public class HomeActivity extends Activity
         }
 
         final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        worker.execute(() -> {
+        runWorker(() -> {
             if (gen != glassGen.get() || srcFinal.isRecycled()) return;
             final int cl = GlassConfig.clarity();
             final boolean disp = GlassConfig.dispersion();
@@ -507,17 +567,26 @@ public class HomeActivity extends Activity
             final Bitmap wLensFinal = wLens;
             final Bitmap bLensFinal = bLens;
             ui.post(() -> {
-                if (gen != glassGen.get()) {
+                if (gen != glassGen.get() || isDestroyed() || isFinishing()) {
                     if (dock != null && dock != srcFinal && !dock.isRecycled()) dock.recycle();
                     if (refractedFinal != null && !refractedFinal.isRecycled()) refractedFinal.recycle();
                     if (wLensFinal != null && !wLensFinal.isRecycled()) wLensFinal.recycle();
                     if (bLensFinal != null && !bLensFinal.isRecycled()) bLensFinal.recycle();
                     return;
                 }
+                final Bitmap prevDock = wallpaperDock;
                 wallpaperDock = dock;
                 setGlass(dock, wLensFinal, bLensFinal);
                 grid.dock.setRefracted(refractedFinal);
                 grid.dock.refreshGlass();
+                if (prevDock != null && prevDock != dock && prevDock != srcFinal
+                        && !isBitmapReferenced(prevDock) && !prevDock.isRecycled()) {
+                    grid.dock.post(() -> {
+                        if (!isBitmapReferenced(prevDock) && !prevDock.isRecycled()) {
+                            prevDock.recycle();
+                        }
+                    });
+                }
             });
         });
     }
@@ -548,9 +617,11 @@ public class HomeActivity extends Activity
             showWeather(Weather.cached(this));
             return;
         }
-        worker.execute(() -> {
+        runWorker(() -> {
             Weather.Now n = Weather.fetch(this);
-            if (n != null) ui.post(() -> showWeather(n));
+            if (n != null) ui.post(() -> {
+                if (!isDestroyed() && !isFinishing()) showWeather(n);
+            });
         });
     }
 
@@ -647,27 +718,166 @@ public class HomeActivity extends Activity
     }
 
     private void showWallpaper(Bitmap[] set, File video, boolean crossfade) {
+        if (set == null || set.length < 3) return;
+        if (isDestroyed() || isFinishing()) {
+            recycleNow(set[0], set[1], set[2]);
+            return;
+        }
+        if (pendingCrossfade != null) {
+            ui.removeCallbacks(pendingCrossfade);
+            pendingCrossfade = null;
+        }
+        final Bitmap staleCrossfade = pendingCrossfadeBmp;
+        pendingCrossfadeBmp = null;
+
         activeVideo = video;
-        Bitmap old = wallpaper;
+        final Bitmap oldWall = wallpaper;
+        final Bitmap oldSoft = wallpaperSoft;
+        Bitmap oldDockToRecycle = null;
         wallpaper = set[0];
         wallpaperSoft = set[1];
-        wallpaperDock = set[2];
-        if (crossfade && old != null && artKey == null) {
+
+        final boolean doCrossfade = crossfade && oldWall != null && oldWall != wallpaper
+                && !oldWall.isRecycled() && artKey == null;
+        if (doCrossfade) {
             android.graphics.drawable.TransitionDrawable td = new android.graphics.drawable.TransitionDrawable(
                     new android.graphics.drawable.Drawable[] {
-                            new android.graphics.drawable.BitmapDrawable(getResources(), old),
+                            new android.graphics.drawable.BitmapDrawable(getResources(), oldWall),
                             new android.graphics.drawable.BitmapDrawable(getResources(), wallpaper)});
             td.setCrossFadeEnabled(true);
             bgSharp.setImageDrawable(td);
             td.startTransition(1600);
+            pendingCrossfadeBmp = oldWall;
+            pendingCrossfade = () -> {
+                pendingCrossfade = null;
+                final Bitmap doneBmp = pendingCrossfadeBmp;
+                pendingCrossfadeBmp = null;
+                if (isDestroyed() || isFinishing()) {
+                    if (bgSharp != null && bgSharp.getDrawable() instanceof android.graphics.drawable.TransitionDrawable) {
+                        bgSharp.setImageDrawable(null);
+                    }
+                    recycleBitmapSafe(doneBmp);
+                    return;
+                }
+                if (artKey == null || bgSharp.getDrawable() instanceof android.graphics.drawable.TransitionDrawable) {
+                    bgSharp.setImageBitmap(wallpaper);
+                }
+                recycleBitmapSafe(doneBmp);
+            };
+            ui.postDelayed(pendingCrossfade, 1700);
         } else {
             bgSharp.setImageBitmap(wallpaper);
         }
-        if (artKey == null) {
+
+        if (artKey == null || !(bgArt.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)) {
             bgFrost.setImageBitmap(wallpaperSoft);
+            oldDockToRecycle = wallpaperDock;
+            wallpaperDock = set[2];
+            setGlass(wallpaperDock);
+            grid.dock.clearRefracted();
             rebuildGlass();
+        } else {
+            if (set[2] != wallpaper && set[2] != wallpaperSoft && set[2] != wallpaperDock) {
+                recycleBitmapSafe(set[2]);
+            }
+            if (oldSoft != null && drawableBitmap(bgFrost) == oldSoft) {
+                bgFrost.setImageBitmap(wallpaperSoft);
+            }
+            if (oldWall != null && oldWall == glassSharp) {
+                rebuildGlass();
+            }
+        }
+
+        if (staleCrossfade != null && staleCrossfade != oldWall) {
+            recycleBitmapSafe(staleCrossfade);
+        }
+        if (!doCrossfade && oldWall != null) {
+            recycleBitmapSafe(oldWall);
+        }
+        if (oldSoft != null) {
+            recycleBitmapSafe(oldSoft);
+        }
+        if (oldDockToRecycle != null) {
+            recycleBitmapSafe(oldDockToRecycle);
         }
         syncVideo();
+    }
+
+    private static void releaseFrostBackground(View v) {
+        if (v == null) return;
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        v.setBackground(null);
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).releaseRefracted();
+        }
+    }
+
+    private static void recycleNow(Bitmap... bmps) {
+        for (Bitmap b : bmps) {
+            if (b != null && !b.isRecycled()) b.recycle();
+        }
+    }
+
+    private static Bitmap drawableBitmap(ImageView iv) {
+        if (iv == null) return null;
+        android.graphics.drawable.Drawable d = iv.getDrawable();
+        if (d instanceof android.graphics.drawable.BitmapDrawable) {
+            return ((android.graphics.drawable.BitmapDrawable) d).getBitmap();
+        }
+        return null;
+    }
+
+    private static boolean drawableUsesBitmap(ImageView iv, Bitmap b) {
+        if (iv == null || b == null) return false;
+        android.graphics.drawable.Drawable d = iv.getDrawable();
+        if (d instanceof android.graphics.drawable.BitmapDrawable) {
+            return ((android.graphics.drawable.BitmapDrawable) d).getBitmap() == b;
+        }
+        if (d instanceof android.graphics.drawable.LayerDrawable) {
+            android.graphics.drawable.LayerDrawable ld = (android.graphics.drawable.LayerDrawable) d;
+            for (int i = 0; i < ld.getNumberOfLayers(); i++) {
+                android.graphics.drawable.Drawable layer = ld.getDrawable(i);
+                if (layer instanceof android.graphics.drawable.BitmapDrawable
+                        && ((android.graphics.drawable.BitmapDrawable) layer).getBitmap() == b) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean isBitmapReferenced(Bitmap b) {
+        return b == null || b == wallpaper || b == wallpaperSoft || b == wallpaperDock
+                || b == pendingCrossfadeBmp || b == glassSharp
+                || drawableUsesBitmap(bgSharp, b) || drawableUsesBitmap(bgFrost, b)
+                || drawableUsesBitmap(bgArt, b);
+    }
+
+    private boolean runWorker(Runnable r) {
+        if (isDestroyed() || isFinishing() || worker.isShutdown()) return false;
+        try {
+            worker.execute(r);
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            return false;
+        }
+    }
+
+    private void recycleBitmapSafe(final Bitmap b) {
+        if (isBitmapReferenced(b) || b.isRecycled()) return;
+        final Runnable uiRecycle = () -> {
+            if (!isBitmapReferenced(b) && !b.isRecycled()) {
+                b.recycle();
+            }
+        };
+        if (!worker.isShutdown()) {
+            try {
+                worker.execute(() -> ui.post(uiRecycle));
+                return;
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            }
+        }
+        ui.post(uiRecycle);
     }
 
     private void syncVideo() {
@@ -683,7 +893,7 @@ public class HomeActivity extends Activity
 
     /** Builds off the main thread, then crossfades in. */
     private void applyWallpaperAsync(String name) {
-        worker.execute(() -> {
+        runWorker(() -> {
             Bitmap[] set = buildWallpaper(name);
             File video = Scenery.videoFile(this, name);
             ui.post(() -> showWallpaper(set, video, true));
@@ -886,6 +1096,14 @@ public class HomeActivity extends Activity
         artKey = key;
         syncVideo();
         if (art == null) {
+            if (pendingCrossfade != null) {
+                ui.removeCallbacks(pendingCrossfade);
+                pendingCrossfade = null;
+            }
+            final Bitmap staleCrossfade = pendingCrossfadeBmp;
+            pendingCrossfadeBmp = null;
+            bgSharp.setImageBitmap(wallpaper);
+            if (staleCrossfade != null) recycleBitmapSafe(staleCrossfade);
             bgSharp.setVisibility(View.VISIBLE);
             bgArt.animate().cancel();
             bgArt.animate().alpha(0f).setStartDelay(0).setDuration(450).withEndAction(() -> {
@@ -902,29 +1120,47 @@ public class HomeActivity extends Activity
         }
         final Bitmap src = art.copy(Bitmap.Config.ARGB_8888, false);
         final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        worker.execute(() -> {
-            if (!key.equals(artKey)) return;  // already superseded by a newer track: skip the work
-            long t0 = android.os.SystemClock.uptimeMillis();
-            int w = src.getWidth(), h = Math.min(src.getHeight(), Math.round(src.getWidth() * 9f / 16f));
-            Bitmap crop = Bitmap.createBitmap(src, 0, (src.getHeight() - h) / 2, w, h);
-            // The main backdrop first, so the screen changes as soon as possible...
-            // Darken on the small image, then scale once: far cheaper than working at full size.
-            Bitmap bg = Art.toScreen(Art.dim(Art.scrim(Art.glassBlur(crop)), 0x4D000000), dm);
-            long t1 = android.os.SystemClock.uptimeMillis();
-            root.post(() -> { if (key.equals(artKey)) applyArt(new Bitmap[] {bg, null, null}); });
-            // ...then the frosted versions for the scrolled grid and the dock glass.
-            Bitmap soft = Art.toScreen(Art.blur(crop), dm);
-            Bitmap dock = Art.toScreen(Art.dockBlur(crop, GlassConfig.clarity()), dm);
-            Bitmap[] set = {bg, soft, dock};
-            android.util.Log.d("Halo", "backdrop " + (t1 - t0) + " ms, frost +" + (android.os.SystemClock.uptimeMillis() - t1) + " ms");
-            root.post(() -> {
-                artCache.put(key, set);
-                if (key.equals(artKey)) {
+        if (!runWorker(() -> {
+            Bitmap crop = null;
+            try {
+                if (!key.equals(artKey)) return;  // already superseded by a newer track: skip the work
+                long t0 = android.os.SystemClock.uptimeMillis();
+                int w = src.getWidth(), h = Math.min(src.getHeight(), Math.round(src.getWidth() * 9f / 16f));
+                crop = Bitmap.createBitmap(src, 0, (src.getHeight() - h) / 2, w, h);
+                // The main backdrop first, so the screen changes as soon as possible...
+                // Darken on the small image, then scale once: far cheaper than working at full size.
+                final Bitmap bg = Art.toScreen(Art.dim(Art.scrim(Art.glassBlur(crop)), 0x4D000000), dm);
+                if (!key.equals(artKey)) {
+                    recycleNow(bg);
+                    return;
+                }
+                long t1 = android.os.SystemClock.uptimeMillis();
+                ui.post(() -> {
+                    if (!isDestroyed() && !isFinishing() && key.equals(artKey)) {
+                        applyArt(new Bitmap[] {bg, null});
+                    }
+                });
+                // ...then the frosted version for the scrolled grid; dock glass rebuilds from bgArt.
+                final Bitmap soft = Art.toScreen(Art.blur(crop), dm);
+                final Bitmap[] set = {bg, soft};
+                android.util.Log.d("Halo", "backdrop " + (t1 - t0) + " ms, frost +" + (android.os.SystemClock.uptimeMillis() - t1) + " ms");
+                ui.post(() -> {
+                    if (isDestroyed() || isFinishing() || !key.equals(artKey)) {
+                        if (!isBitmapReferenced(bg)) recycleNow(bg);
+                        if (!isBitmapReferenced(soft)) recycleNow(soft);
+                        return;
+                    }
+                    artCache.put(key, set);
                     bgFrost.setImageBitmap(soft);
                     rebuildGlass();
-                }
-            });
-        });
+                });
+            } finally {
+                if (crop != null && crop != src && !crop.isRecycled()) crop.recycle();
+                if (!src.isRecycled()) src.recycle();
+            }
+        })) {
+            recycleNow(src);
+        }
     }
 
     /** Last few artwork backdrops, so a cover that comes back (players resend) shows instantly. */
@@ -947,8 +1183,10 @@ public class HomeActivity extends Activity
             bgArt.setAlpha(0f);
         }
         bgArt.setImageBitmap(set[0]);
-        if (set[1] != null) bgFrost.setImageBitmap(set[1]);
-        if (set[2] != null) rebuildGlass();
+        if (set[1] != null) {
+            bgFrost.setImageBitmap(set[1]);
+            rebuildGlass();
+        }
         bgArt.animate().alpha(1f).setStartDelay(0).setDuration(450).withEndAction(() -> {
             bgSharp.setImageBitmap(wallpaper);
             bgSharp.setVisibility(View.INVISIBLE);
@@ -977,15 +1215,17 @@ public class HomeActivity extends Activity
             int code = e.getKeyCode();
             int dir = direction(code);
             if (dir != 0) {
-                View cur = getCurrentFocus();
-                if (cur != null && isInside(cur, homeSettings)) {
-                    View next = cur.focusSearch(dir);
-                    if (next != null && isInside(next, homeSettings)) next.requestFocus();
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, homeSettings)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, homeSettings)) next.requestFocus();
+                    }
                 }
                 return true;  // the overlay owns navigation; the home screen never reacts
             }
             // OK/ENTER/input keys: let the view hierarchy handle them (row onClick, EditText).
-            return false;
+            return super.dispatchKeyEvent(e);
         }
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && fx != null) {
             int code = e.getKeyCode();
@@ -1020,8 +1260,8 @@ public class HomeActivity extends Activity
                     && (cur == weather || isInside(cur, controlBar))) {
                 List<View> bar = new ArrayList<>();
                 if (weather.getVisibility() == View.VISIBLE) bar.add(weather);
-                for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES, ControlBar.HOME,
-                        ControlBar.CONTROLS, ControlBar.PROFILE}) {
+                for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES,
+                        ControlBar.HOME, ControlBar.CONTROLS, ControlBar.PROFILE}) {
                     View v = controlBar.buttons[b];
                     if (v != null && v.getVisibility() == View.VISIBLE) bar.add(v);
                 }
