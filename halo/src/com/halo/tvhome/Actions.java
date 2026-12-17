@@ -32,7 +32,7 @@ final class Actions {
                 new Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.LEANBACK_SETTINGS"),
                 new Intent(Settings.ACTION_SETTINGS));
     }
-    static void inputs(Context c) { Inputs.showPicker(c); }
+    static void inputs(Context c) { Inputs.open(c); }
     static void wifi(Context c) {
         start(c, component(SETTINGS_V2, SETTINGS_V2 + ".tv.network.NetworkActivity"),
                 new Intent(Settings.ACTION_WIFI_SETTINGS),

@@ -15,7 +15,7 @@ import android.widget.TextView;
  * slides open the Home and Control Center buttons, each of which drops down its panel.
  */
 final class ControlBar extends LinearLayout {
-    static final int HOME = 0, AUDIO = 1, HEADPHONES = 2, CONTROLS = 3, PROFILE = 4;
+    static final int HOME = 0, AUDIO = 1, HEADPHONES = 2, CONTROLS = 3, PROFILE = 4, INPUTS = 5;
     static final int HEIGHT = 30;
     private static final int BTN = 24, BTN_GAP = 4;
 
@@ -29,7 +29,7 @@ final class ControlBar extends LinearLayout {
 
     private boolean expanded;
     private ValueAnimator anim;
-    final View[] buttons = new View[5];
+    final View[] buttons = new View[6];
 
     ControlBar(Context c, Host host) {
         super(c);
@@ -55,9 +55,10 @@ final class ControlBar extends LinearLayout {
         icons.setAlpha(0f);
         icons.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         addView(icons, new LayoutParams(0, Ui.dp(BTN)));
-        // As in tvOS 26: Home and Control Center always; audio and headphones only while relevant.
+        // As in tvOS 26: Inputs, Home, and Control Center always; audio and headphones only while relevant.
         buttons[AUDIO] = icon(c, R.drawable.ic_wave, AUDIO, host);
         buttons[HEADPHONES] = icon(c, R.drawable.ic_headphones, HEADPHONES, host);
+        buttons[INPUTS] = icon(c, R.drawable.ic_tv, INPUTS, host);
         buttons[HOME] = icon(c, R.drawable.ic_home, HOME, host);
         buttons[CONTROLS] = icon(c, R.drawable.ic_toggle, CONTROLS, host);
         buttons[AUDIO].setVisibility(GONE);
