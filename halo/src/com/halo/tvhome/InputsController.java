@@ -1324,7 +1324,9 @@ final class InputsController {
             icon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
                     ? R.drawable.ic_hdmi : R.drawable.ic_tv);
             icon.setImageTintList(ColorStateList.valueOf(FG_IDLE));
-            addView(icon, new LayoutParams(Ui.dp(24), Ui.dp(24)));
+            icon.setBackground(Glass.panel(8, 0x40141822));
+            icon.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+            addView(icon, new LayoutParams(Ui.dp(32), Ui.dp(32)));
 
             label = makeText(14f, 680, FG_IDLE);
             label.setText(entry.label);
@@ -1401,6 +1403,8 @@ final class InputsController {
 
         void setFocusedState(boolean focused) {
             boolean light = GlassConfig.lighterMode();
+            icon.setBackground(focused
+                    ? Glass.glassLit(8) : Glass.panel(8, 0x40141822));
             animate().cancel();
             animate()
                     .scaleX(focused ? 1.13f : 1f)
