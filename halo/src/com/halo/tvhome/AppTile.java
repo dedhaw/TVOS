@@ -11,6 +11,7 @@ import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.animation.PathInterpolator;
@@ -31,10 +32,15 @@ final class AppTile extends View {
     private final Paint focusEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint prismEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gloss = new Paint();
+    private final Paint causticPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pressGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix sheenMatrix = new Matrix();
     private final RectF rect = new RectF();
     private final float radius = Ui.dp(GridPanel.TILE_RADIUS);
+    private final GlassSpring.WobbleController wobble;
     private float glow;
+    private float pressGlow;
+    private boolean keyDownPulsed;
     private ValueAnimator sheenAnim, wiggleAnim;
 
     AppTile(Context c, AppEntry app, TextView label) {
@@ -60,6 +66,14 @@ final class AppTile extends View {
         focusEdge.setStrokeWidth(edge.getStrokeWidth());
         prismEdge.setStyle(Paint.Style.STROKE);
         prismEdge.setStrokeWidth(Math.max(1, Ui.dp(1f)));
+        wobble = GlassSpring.WobbleController.attach(this, GridPanel.FOCUS_SCALE, 24f,
+                (scaleX, scaleY, press, pressGlowLevel, light) -> {
+                    if (glow != light || pressGlow != pressGlowLevel) {
+                        glow = light;
+                        pressGlow = pressGlowLevel;
+                        invalidate();
+                    }
+                });
     }
 
     /**
@@ -82,6 +96,18 @@ final class AppTile extends View {
         prismEdge.setShader(new LinearGradient(0, 0, w * 0.65f, h,
                 new int[] {0x55A8E8FF, 0x00FFFFFF, 0x44FFD8B0}, new float[] {0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
+        causticPaint.setShader(new LinearGradient(
+                0f, h - Math.max(1f, h * 0.28f), 0f, h,
+                new int[] {0x00FFFFFF, 0x28FFEBD8},
+                new float[] {0f, 1f}, Shader.TileMode.CLAMP));
+        RadialGradient pressGlowShader = new RadialGradient(
+                0f, 0f, 1f,
+                new int[] {0x88FFFFFF, 0x38FFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP);
+        sheenMatrix.setScale(Math.max(1f, w * 0.58f), Math.max(1f, h * 0.72f));
+        sheenMatrix.postTranslate(w * 0.5f, h * 0.5f);
+        pressGlowShader.setLocalMatrix(sheenMatrix);
+        pressGlowPaint.setShader(pressGlowShader);
         placeLight(0f);
     }
 
@@ -126,8 +152,16 @@ final class AppTile extends View {
             }
         }
         if (g > 0f) {
-            gloss.setAlpha(Math.round(255 * g));
+            int gAlpha = Math.round(255 * g);
+            gloss.setAlpha(gAlpha);
             c.drawRoundRect(rect, radius, radius, gloss);
+            causticPaint.setAlpha(gAlpha);
+            c.drawRoundRect(rect, radius, radius, causticPaint);
+        }
+        if (pressGlow > 0.002f) {
+            float pg = Math.min(1f, pressGlow);
+            pressGlowPaint.setAlpha(Math.round(255 * pg));
+            c.drawRoundRect(rect, radius, radius, pressGlowPaint);
         }
         float in = edge.getStrokeWidth() / 2;
         rect.inset(in, in);
@@ -154,32 +188,78 @@ final class AppTile extends View {
         float pull = Ui.dp(5);
         int dx = direction == FOCUS_RIGHT ? 1 : direction == FOCUS_LEFT ? -1 : 0;
         int dy = direction == FOCUS_DOWN ? 1 : direction == FOCUS_UP ? -1 : 0;
-        if (gained && (dx != 0 || dy != 0)) {
-            setTranslationX(-dx * pull);
-            setTranslationY(-dy * pull);
-        }
         boolean light = GlassConfig.lighterMode();
-        animate().scaleX(gained ? GridPanel.FOCUS_SCALE : 1f).scaleY(gained ? GridPanel.FOCUS_SCALE : 1f)
-                .translationZ(gained ? Ui.dp(24) : 0).translationX(0).translationY(0)
-                .setDuration(light ? 140 : (gained ? 320 : 280)).setInterpolator(Spring.FOCUS).start();
+        if (GlassConfig.springPhysics() && !light && wobble != null) {
+            animate().cancel();
+            stop(sheenAnim);
+            if (gained && (dx != 0 || dy != 0)) {
+                wobble.setTug(-dx * pull, -dy * pull);
+            }
+            wobble.setFocused(gained);
+        } else {
+            if (gained && (dx != 0 || dy != 0)) {
+                setTranslationX(-dx * pull);
+                setTranslationY(-dy * pull);
+            }
+            animate().scaleX(gained ? GridPanel.FOCUS_SCALE : 1f).scaleY(gained ? GridPanel.FOCUS_SCALE : 1f)
+                    .translationZ(gained ? Ui.dp(24) : 0).translationX(0).translationY(0)
+                    .setDuration(light ? 140 : (gained ? 320 : 280)).setInterpolator(Spring.FOCUS).start();
+            stop(sheenAnim);
+            pressGlow = 0f;
+            sheenAnim = ValueAnimator.ofFloat(glow, gained ? 1f : 0f);
+            sheenAnim.setDuration(light ? 110 : (gained ? 220 : 150));
+            sheenAnim.setInterpolator(EASE);
+            sheenAnim.addUpdateListener(a -> {
+                glow = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            sheenAnim.start();
+        }
         label.animate().alpha(gained && showLabel ? 1f : 0f).translationY(gained ? Ui.dp(8) : 0)
                 .setDuration(light ? 110 : (gained ? 220 : 120)).setInterpolator(EASE).start();
-        stop(sheenAnim);
-        sheenAnim = ValueAnimator.ofFloat(glow, gained ? 1f : 0f);
-        sheenAnim.setDuration(light ? 110 : (gained ? 220 : 150));
-        sheenAnim.setInterpolator(EASE);
-        sheenAnim.addUpdateListener(a -> {
-            glow = (float) a.getAnimatedValue();
-            invalidate();
-        });
-        sheenAnim.start();
         // No continuous sway: with a button remote there is no thumb to follow, and an endless
         // animation keeps the TV GPU busy, which delayed every remote press.
         placeLight(0f);
     }
 
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (event.getRepeatCount() == 0
+                && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                && GlassConfig.springPhysics() && !GlassConfig.lighterMode() && wobble != null) {
+            keyDownPulsed = true;
+            wobble.pulsePress();
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        boolean handled = super.onKeyUp(keyCode, event);
+        keyDownPulsed = false;
+        return handled;
+    }
+
+    @Override
+    public boolean performClick() {
+        if (!keyDownPulsed && GlassConfig.springPhysics() && !GlassConfig.lighterMode() && wobble != null) {
+            wobble.pulsePress();
+        }
+        keyDownPulsed = false;
+        return super.performClick();
+    }
+
     /** A nudge toward a d-pad press that hits the edge of the grid. */
     void nudge(int dx, int dy) {
+        if (GlassConfig.springPhysics() && !GlassConfig.lighterMode() && wobble != null) {
+            float limit = Ui.dp(8);
+            float rx = GlassSpring.rubberBand(dx * Ui.dp(12), limit, 0.55f);
+            float ry = GlassSpring.rubberBand(dy * Ui.dp(12), limit, 0.55f);
+            wobble.kickNudge(rx, ry);
+            return;
+        }
         animate().translationX(dx * Ui.dp(7)).translationY(dy * Ui.dp(7)).setDuration(80)
                 .setInterpolator(EASE)
                 .withEndAction(() -> animate().translationX(0).translationY(0).setDuration(340)
@@ -189,6 +269,10 @@ final class AppTile extends View {
 
     /** Losing focus toward (dx, dy): a quick tug that way before the spring brings it home. */
     void tug(int dx, int dy) {
+        if (GlassConfig.springPhysics() && !GlassConfig.lighterMode() && wobble != null) {
+            wobble.setTug(dx * Ui.dp(5), dy * Ui.dp(5));
+            return;
+        }
         setTranslationX(dx * Ui.dp(5));
         setTranslationY(dy * Ui.dp(5));
     }
