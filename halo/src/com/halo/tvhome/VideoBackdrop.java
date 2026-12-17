@@ -9,6 +9,8 @@ import android.view.Surface;
 import android.view.TextureView;
 
 import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Muted, looping hardware video backdrop rendered in a {@link TextureView}.
@@ -20,12 +22,20 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
     private static final String TAG = "VideoBackdrop";
     private static final long FADE_IN_MS = 600L;
 
+    /** Serializes off-thread MediaPlayer/Surface teardown so onPause() never stalls the UI thread. */
+    private static final ExecutorService DECODER_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "VideoBackdropRelease");
+        t.setDaemon(true);
+        return t;
+    });
+
     private File file;
     private boolean wanted;
     private MediaPlayer player;
     private Surface surface;
     private int position;
     private int videoW, videoH;
+    private int openGen;
 
     VideoBackdrop(Context c) {
         super(c);
@@ -55,6 +65,13 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
 
     private void open() {
         if (!wanted || player != null || file == null || !isAvailable()) return;
+        final int gen = ++openGen;
+        // Wait for any in-flight off-thread MediaPlayer.release() to free the hardware decoder.
+        DECODER_EXEC.execute(() -> post(() -> openNow(gen)));
+    }
+
+    private void openNow(int gen) {
+        if (gen != openGen || !wanted || player != null || file == null || !isAvailable()) return;
         SurfaceTexture st = getSurfaceTexture();
         if (st == null) return;
         if (surface == null) surface = new Surface(st);
@@ -67,9 +84,16 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
             p.setLooping(true);
             p.setVolume(0f, 0f);
             p.setOnPreparedListener(mp -> {
-                if (mp != player) return;
-                if (position > 0) mp.seekTo(position);
-                mp.start();
+                if (mp != player || !wanted) return;
+                if (position > 0) {
+                    mp.setOnSeekCompleteListener(m -> {
+                        m.setOnSeekCompleteListener(null);
+                        if (m == player && wanted) m.start();
+                    });
+                    mp.seekTo(position);
+                } else {
+                    mp.start();
+                }
             });
             p.setOnVideoSizeChangedListener((mp, w, h) -> {
                 if (mp != player) return;
@@ -78,7 +102,7 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
                 crop();
             });
             p.setOnInfoListener((mp, what, extra) -> {
-                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && mp == player) {
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && mp == player && wanted) {
                     animate().alpha(1f).setDuration(FADE_IN_MS).start();
                 }
                 return false;
@@ -103,9 +127,10 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
     }
 
     private void release() {
+        openGen++;
         animate().cancel();
         setAlpha(0f);
-        MediaPlayer p = player;
+        final MediaPlayer p = player;
         player = null;
         if (p == null) return;
         try {
@@ -113,10 +138,16 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
         } catch (IllegalStateException ignored) {
             // Not prepared yet: preserve the previous position.
         }
-        try {
-            p.release();
-        } catch (Exception ignored) {
-        }
+        DECODER_EXEC.execute(() -> {
+            try {
+                p.setSurface(null);
+            } catch (Exception ignored) {
+            }
+            try {
+                p.release();
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     /** Applies a CENTER_CROP transform matching ImageView.ScaleType.CENTER_CROP. */
@@ -148,9 +179,15 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
         release();
-        if (surface != null) {
-            surface.release();
-            surface = null;
+        final Surface s = surface;
+        surface = null;
+        if (s != null) {
+            DECODER_EXEC.execute(() -> {
+                try {
+                    s.release();
+                } catch (Exception ignored) {
+                }
+            });
         }
         return true;
     }

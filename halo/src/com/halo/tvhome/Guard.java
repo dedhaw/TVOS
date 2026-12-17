@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
@@ -23,8 +24,12 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.animation.DecelerateInterpolator;
 
+import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -64,9 +69,15 @@ import java.util.Locale;
 public final class Guard extends AccessibilityService {
     static final String AMAZON = "com.amazon.tv.launcher";
     private static final String AMAZON_HOME = "com.amazon.tv.launcher.ui.HomeActivity_vNext";
+    private static final String AMAZON_HOME_LEGACY = "com.amazon.tv.launcher.ui.HomeActivity";
     private static final String HOME_STARTER = "com.amazon.firehomestarter";
     private static final String PROFILE_PICKER = "com.amazon.ftv.profilepicker";
-    private static final long COVER_MAX_MS = 900;
+    private static final long COVER_MAX_MS = 2500;
+    private static final long PRE_COVER_MAX_MS = 550;
+    private static final long UNCOVER_MS = 200;
+    private static final long UNCOVER_FAST_MS = 120;
+    private static final String COVER_CACHE_FILE = "guard_cover.jpg";
+    private static final DecelerateInterpolator UNCOVER_EASE = new DecelerateInterpolator(2.0f);
     private static final int COVER_FALLBACK_COLOR = 0xFF10141E;
     private static final long LAUNCH_FALLBACK_MS = 150;
     private static final long SHOWN_DELAY_MS = Build.VERSION.SDK_INT >= 34 ? 300 : 0;
@@ -76,7 +87,9 @@ public final class Guard extends AccessibilityService {
 
     private static volatile boolean paused;
     private static volatile Bitmap coverBackdrop;
-    private static Guard running;
+    private static volatile Guard running;
+
+    private static final Object CACHE_LOCK = new Object();
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable uncover = this::uncover;
@@ -89,7 +102,12 @@ public final class Guard extends AccessibilityService {
     private final Runnable unseenWake = this::unseenWake;
     private final String[] trace = new String[TRACE_SIZE];
     private int traceNext;
+    private WindowManager wm;
+    private WindowManager.LayoutParams coverLp;
     private View cover;
+    private BitmapDrawable coverDrawable;
+    private int coverGen;
+    private volatile boolean covering;
     private ViewTreeObserver.OnPreDrawListener pendingDraw;
     private boolean onAmazonHome;
     /** The last window seen was our home screen; false until one is seen. */
@@ -124,6 +142,27 @@ public final class Guard extends AccessibilityService {
         if (running != null) running.cancelRetry();
     }
 
+    static boolean isPaused() {
+        return paused;
+    }
+
+    static boolean isCovering() {
+        Guard g = running;
+        return g != null && g.covering;
+    }
+
+    /** Speculatively raises the cover before leaving Halo Home so Amazon's launcher never flashes. */
+    static void preCover() {
+        if (paused) return;
+        Guard g = running;
+        if (g == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            g.showPreCover();
+        } else {
+            g.handler.post(g::showPreCover);
+        }
+    }
+
     static void home(Context c) {
         home(c, 0);
     }
@@ -145,10 +184,23 @@ public final class Guard extends AccessibilityService {
 
     /** Called once our home window is on screen. */
     static void shown() {
-        if (running != null) {
-            running.handler.removeCallbacks(running.unseenWake);
-            running.uncover();
+        final Guard g = running;
+        if (g == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            g.onHomeShown();
+        } else {
+            g.handler.post(g::onHomeShown);
         }
+    }
+
+    private void onHomeShown() {
+        if (running != this) return;
+        cancelRetry();
+        onAmazonHome = false;
+        paused = false;
+        lastSawHome = true;
+        homeRetry.reset();
+        uncover(UNCOVER_MS);
     }
 
     private static PendingIntent launch(Context c) {
@@ -173,8 +225,10 @@ public final class Guard extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         running = this;
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         View view = new View(this);
-        view.setVisibility(View.GONE);
+        view.setVisibility(View.VISIBLE);
+        view.setAlpha(0f);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -183,9 +237,17 @@ public final class Guard extends AccessibilityService {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.windowAnimations = 0;
+        lp.alpha = 0f;
+        coverLp = lp;
         cover = view;
+        if (coverBackdrop == null) {
+            File cache = new File(getCacheDir(), COVER_CACHE_FILE);
+            if (cache.isFile()) {
+                coverBackdrop = BitmapFactory.decodeFile(cache.getPath());
+            }
+        }
         applyCoverBackground(coverBackdrop);
-        ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(view, lp);
+        if (wm != null) wm.addView(view, lp);
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
         Filter.watch(this);
     }
@@ -196,6 +258,7 @@ public final class Guard extends AccessibilityService {
         clearPreDraw();
         handler.removeCallbacks(uncover);
         handler.removeCallbacks(launch);
+        covering = false;
         try {
             unregisterReceiver(screenOn);
         } catch (IllegalArgumentException ignored) {
@@ -203,9 +266,17 @@ public final class Guard extends AccessibilityService {
         if (cover != null) {
             cover.animate().cancel();
             cover.setBackground(null);
-            ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(cover);
+            if (wm != null) {
+                try {
+                    wm.removeView(cover);
+                } catch (Exception ignored) {
+                }
+            }
             cover = null;
         }
+        coverLp = null;
+        wm = null;
+        coverDrawable = null;
         if (running == this) running = null;
         super.onDestroy();
     }
@@ -215,7 +286,9 @@ public final class Guard extends AccessibilityService {
     }
 
     private static boolean isAmazonHomeWindow(CharSequence pkg, CharSequence cls) {
-        if (AMAZON.contentEquals(pkg)) return cls != null && AMAZON_HOME.contentEquals(cls);
+        if (AMAZON.contentEquals(pkg)) {
+            return cls != null && (AMAZON_HOME.contentEquals(cls) || AMAZON_HOME_LEGACY.contentEquals(cls));
+        }
         return HOME_STARTER.contentEquals(pkg) || PROFILE_PICKER.contentEquals(pkg);
     }
 
@@ -234,13 +307,21 @@ public final class Guard extends AccessibilityService {
             onAmazonHome = false;
             paused = false;
             lastSawHome = own && HomeActivity.class.getName().contentEquals(cls);
-            if (!own) arrived(this);
+            if (!own) {
+                arrived(this);
+                if (isCoverShown()) {
+                    uncover(UNCOVER_FAST_MS);
+                }
+            }
             return;
         }
         lastSawHome = false;
         onAmazonHome = isAmazonHomeWindow(pkg, cls);
         if (paused || !onAmazonHome) {
             cancelRetry();
+            if (isCoverShown()) {
+                uncover(UNCOVER_FAST_MS);
+            }
             return;
         }
         homeRetry.request();
@@ -296,8 +377,13 @@ public final class Guard extends AccessibilityService {
             home(this);
             return;
         }
-        boolean shown = cover.getVisibility() == View.VISIBLE;
-        cover();
+        boolean shown = isCoverShown();
+        cover(COVER_MAX_MS);
+        if (Build.VERSION.SDK_INT < 29) {
+            // Android 9 / Fire OS 7 has no background activity start restriction, so launch immediately.
+            home(this, 0);
+            return;
+        }
         if (shown) {
             home(this);
             return;
@@ -316,6 +402,12 @@ public final class Guard extends AccessibilityService {
         handler.postDelayed(launch, LAUNCH_FALLBACK_MS);
     }
 
+    private void showPreCover() {
+        if (running != this || paused || cover == null) return;
+        log("pre-covering on user leave");
+        cover(PRE_COVER_MAX_MS);
+    }
+
     private void applyCoverBackdrop(Bitmap b) {
         if (running != this) {
             if (b != null && b != coverBackdrop && !b.isRecycled()) b.recycle();
@@ -324,9 +416,12 @@ public final class Guard extends AccessibilityService {
         final Bitmap old = coverBackdrop;
         coverBackdrop = b;
         applyCoverBackground(b);
+        if (b != null && !b.isRecycled()) {
+            saveCoverCache(b);
+        }
         if (old != null && old != b && !old.isRecycled()) {
             if (cover != null && cover.isAttachedToWindow()) {
-                cover.post(() -> {
+                cover.postOnAnimation(() -> {
                     if (old != coverBackdrop && !old.isRecycled()) old.recycle();
                 });
             } else {
@@ -335,39 +430,105 @@ public final class Guard extends AccessibilityService {
         }
     }
 
+    private void saveCoverCache(Bitmap b) {
+        if (b == null || b.isRecycled()) return;
+        final Bitmap snap;
+        try {
+            snap = b.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (OutOfMemoryError | IllegalArgumentException e) {
+            return;
+        }
+        if (snap == null) return;
+        final File cacheDir = getCacheDir();
+        Thread t = new Thread(() -> {
+            try {
+                synchronized (CACHE_LOCK) {
+                    File tmp = new File(cacheDir, COVER_CACHE_FILE + ".tmp");
+                    File dst = new File(cacheDir, COVER_CACHE_FILE);
+                    boolean ok = false;
+                    try (FileOutputStream out = new FileOutputStream(tmp)) {
+                        ok = snap.compress(Bitmap.CompressFormat.JPEG, 82, out);
+                    }
+                    if (ok) {
+                        if (!tmp.renameTo(dst)) tmp.delete();
+                    } else {
+                        tmp.delete();
+                    }
+                }
+            } catch (IOException ignored) {
+            } finally {
+                if (!snap.isRecycled()) snap.recycle();
+            }
+        }, "GuardCoverCache");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void applyCoverBackground(Bitmap b) {
         if (cover == null) return;
         if (b != null && !b.isRecycled()) {
-            BitmapDrawable drawable = new BitmapDrawable(getResources(), b);
-            drawable.setGravity(Gravity.FILL);
-            cover.setBackground(drawable);
+            coverDrawable = new BitmapDrawable(getResources(), b);
+            coverDrawable.setGravity(Gravity.FILL);
+            cover.setBackground(coverDrawable);
         } else {
+            coverDrawable = null;
             cover.setBackgroundColor(COVER_FALLBACK_COLOR);
         }
     }
 
-    /** The overlay window exists from service start; a GONE root keeps its surface hidden. */
-    private void cover() {
-        if (cover == null) return;
+    private boolean isCoverShown() {
+        return covering || (coverLp != null && coverLp.alpha > 0f);
+    }
+
+    /**
+     * Keeps the overlay surface pre-warmed with {@code lp.alpha = 0f} at rest (culled by
+     * SurfaceFlinger with zero GPU/HWC cost) so raising it flips in a single VSYNC (<16ms).
+     */
+    private void cover(long maxMs) {
+        if (cover == null || coverLp == null) return;
+        coverGen++;
+        covering = true;
         cover.animate().cancel();
         cover.setAlpha(1f);
-        applyCoverBackground(coverBackdrop);
-        cover.setVisibility(View.VISIBLE);
+        if (cover.getBackground() == null || (coverBackdrop != null && coverDrawable == null)) {
+            applyCoverBackground(coverBackdrop);
+        }
+        if (coverLp.alpha != 1f) {
+            coverLp.alpha = 1f;
+            if (wm != null) {
+                try {
+                    wm.updateViewLayout(cover, coverLp);
+                } catch (Exception ignored) {
+                }
+            }
+        }
         handler.removeCallbacks(uncover);
-        handler.postDelayed(uncover, COVER_MAX_MS);
+        handler.postDelayed(uncover, maxMs);
     }
 
     private void uncover() {
+        uncover(UNCOVER_MS);
+    }
+
+    private void uncover(long durationMs) {
         clearPreDraw();
         handler.removeCallbacks(uncover);
-        if (cover == null || cover.getVisibility() != View.VISIBLE) return;
+        covering = false;
+        if (cover == null || coverLp == null || coverLp.alpha == 0f) return;
+        final int gen = coverGen;
         cover.animate().cancel();
-        cover.animate().alpha(0f).setDuration(140).withEndAction(() -> {
-            if (cover != null) {
-                cover.setVisibility(View.GONE);
-                cover.setAlpha(1f);
-            }
-        }).start();
+        cover.animate().alpha(0f).setDuration(durationMs).setInterpolator(UNCOVER_EASE)
+                .withEndAction(() -> {
+                    if (cover != null && coverLp != null && gen == coverGen) {
+                        coverLp.alpha = 0f;
+                        if (wm != null) {
+                            try {
+                                wm.updateViewLayout(cover, coverLp);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }).start();
     }
 
     /**

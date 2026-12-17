@@ -30,6 +30,14 @@ public class ArtModeActivity extends Activity {
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!isFinishing() && !Guard.isPaused()) {
+            Guard.preCover();
+        }
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_LEFT) {

@@ -2,7 +2,7 @@ package com.halo.tvhome;
 
 /** Retains one HOME request until the repeat window ends. Times are monotonic uptime. */
 final class HomeRetry {
-    private static final long REPEAT_MS = 1000;
+    private static final long REPEAT_MS = 300;
     private long lastLaunch;
     private boolean pending;
 
@@ -24,5 +24,11 @@ final class HomeRetry {
 
     void cancel() {
         pending = false;
+    }
+
+    /** Clears pending state and throttle window after Halo Home appears. */
+    void reset() {
+        pending = false;
+        lastLaunch = 0;
     }
 }

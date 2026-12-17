@@ -109,7 +109,7 @@ public final class InputActivity extends Activity {
 
     private TextView fullStatus, fullName;
     private FrameLayout topChrome;
-    private LinearLayout topLeftPill, topRightPill;
+    private LinearLayout topRightPill;
     private TextView clockView;
 
     private LinearLayout dockSection;
@@ -120,8 +120,8 @@ public final class InputActivity extends Activity {
     private LinearLayout dockRow;
 
     private Bitmap wallScreen, wallDock;
-    private Bitmap dockRefract, leftPillRefract, rightPillRefract;
-    private int lastDockW, lastDockH, lastLeftW, lastLeftH, lastRightW, lastRightH;
+    private Bitmap dockRefract, rightPillRefract;
+    private int lastDockW, lastDockH, lastRightW, lastRightH;
 
     private final Runnable hideFullName = () -> fullName.animate().alpha(0f).setDuration(250)
             .withEndAction(() -> fullName.setVisibility(View.GONE)).start();
@@ -336,35 +336,13 @@ public final class InputActivity extends Activity {
         fnLp.setMargins(Ui.dp(56), Ui.dp(40), 0, 0);
         root.addView(fullName, fnLp);
 
-        // Layer 4: Top chrome (left "TV Inputs" pill + right clock pill)
+        // Layer 4: Top chrome (right clock pill)
         topChrome = new FrameLayout(this);
         topChrome.setClipChildren(false);
         topChrome.setClipToPadding(false);
 
         int pillH = Ui.dp(ControlBar.HEIGHT);
         float pillR = ControlBar.HEIGHT / 2f;
-
-        topLeftPill = new LinearLayout(this);
-        topLeftPill.setOrientation(LinearLayout.HORIZONTAL);
-        topLeftPill.setGravity(Gravity.CENTER_VERTICAL);
-        topLeftPill.setPadding(Ui.dp(11), 0, Ui.dp(13), 0);
-        topLeftPill.setBackground(Glass.panel(pillR, 0x55141822));
-
-        ImageView tvIcon = new ImageView(this);
-        tvIcon.setImageResource(R.drawable.ic_tv);
-        tvIcon.setImageTintList(ColorStateList.valueOf(0xF2FFFFFF));
-        topLeftPill.addView(tvIcon, new LinearLayout.LayoutParams(Ui.dp(14), Ui.dp(14)));
-
-        TextView tvTitle = makeText(12.5f, 640, 0xF2FFFFFF);
-        tvTitle.setText("TV Inputs");
-        LinearLayout.LayoutParams ttlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        ttlp.leftMargin = Ui.dp(6);
-        topLeftPill.addView(tvTitle, ttlp);
-
-        FrameLayout.LayoutParams tllp = new FrameLayout.LayoutParams(WRAP, pillH, Gravity.TOP | Gravity.START);
-        tllp.topMargin = Ui.dp(28);
-        tllp.leftMargin = Ui.dp(28);
-        topChrome.addView(topLeftPill, tllp);
 
         topRightPill = new LinearLayout(this);
         topRightPill.setOrientation(LinearLayout.HORIZONTAL);
@@ -380,14 +358,6 @@ public final class InputActivity extends Activity {
         trlp.rightMargin = Ui.dp(28);
         topChrome.addView(topRightPill, trlp);
 
-        topLeftPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int w = r - l, h = b - t;
-            if (w > 0 && h > 0 && (w != lastLeftW || h != lastLeftH)) {
-                lastLeftW = w;
-                lastLeftH = h;
-                scheduleGlassBake();
-            }
-        });
         topRightPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int w = r - l, h = b - t;
             if (w > 0 && h > 0 && (w != lastRightW || h != lastRightH)) {
@@ -447,13 +417,19 @@ public final class InputActivity extends Activity {
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             }
+            @Override
+            protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
+                return 0;
+            }
         };
         dockScroll.setClipChildren(false);
         dockScroll.setClipToPadding(false);
         dockScroll.setHorizontalScrollBarEnabled(false);
         dockScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        dockScroll.setPadding(Ui.dp(18), Ui.dp(16), Ui.dp(18), Ui.dp(16));
+        dockScroll.setPadding(Ui.dp(24), Ui.dp(19), Ui.dp(24), Ui.dp(19));
         dockScroll.setFocusable(false);
+        // Keep dockScroll above FrostDock's resting elevation (10dp - 6dp = 4dp).
+        dockScroll.setElevation(Ui.dp(6));
 
         dockRow = new LinearLayout(this);
         dockRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -486,7 +462,7 @@ public final class InputActivity extends Activity {
         cards.clear();
         int cardW = Ui.dp(122);
         int cardH = Ui.dp(72);
-        int gap = Ui.dp(14);
+        int gap = Ui.dp(22);
         final float cardRadius = Ui.dp(14);
 
         for (int i = 0; i < entries.size(); i++) {
@@ -502,6 +478,7 @@ public final class InputActivity extends Activity {
             card.setClipToPadding(false);
             card.setFocusable(true);
             card.setClickable(true);
+            card.setElevation(Ui.dp(6));
             card.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View v, Outline o) {
@@ -565,10 +542,11 @@ public final class InputActivity extends Activity {
     private void onCardFocusChanged(int index, boolean focused) {
         if (index < 0 || index >= cards.size()) return;
         CardHolder holder = cards.get(index);
+        holder.card.animate().cancel();
         holder.card.animate()
                 .scaleX(focused ? 1.12f : 1f)
                 .scaleY(focused ? 1.12f : 1f)
-                .translationZ(focused ? Ui.dp(8) : 0f)
+                .translationZ(focused ? Ui.dp(14) : 0f)
                 .setDuration(280)
                 .setInterpolator(Spring.FOCUS)
                 .start();
@@ -772,6 +750,14 @@ public final class InputActivity extends Activity {
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!isFinishing() && !Guard.isPaused()) {
+            Guard.preCover();
+        }
+    }
+
+    @Override
     @SuppressWarnings("deprecation")
     protected void onStop() {
         cancelPreviewTune();
@@ -806,12 +792,6 @@ public final class InputActivity extends Activity {
             dockGlass.setFrost(null);
             dockGlass.setRefracted(null);
         }
-        if (topLeftPill != null) {
-            if (topLeftPill.getBackground() instanceof FrostDrawable) {
-                ((FrostDrawable) topLeftPill.getBackground()).releaseRefracted();
-            }
-            topLeftPill.setBackground(null);
-        }
         if (topRightPill != null) {
             if (topRightPill.getBackground() instanceof FrostDrawable) {
                 ((FrostDrawable) topRightPill.getBackground()).releaseRefracted();
@@ -824,7 +804,6 @@ public final class InputActivity extends Activity {
         wallScreen = null;
         wallDock = null;
         dockRefract = null;
-        leftPillRefract = null;
         rightPillRefract = null;
 
         super.onDestroy();
@@ -1034,7 +1013,6 @@ public final class InputActivity extends Activity {
                 dockGlass.setFrost(wallDock);
                 dockGlass.refreshGlass();
 
-                applyPillFrost(topLeftPill, null);
                 applyPillFrost(topRightPill, null);
                 scheduleGlassBake();
             });
@@ -1064,10 +1042,6 @@ public final class InputActivity extends Activity {
         final int[] dockLoc = new int[2];
         if (dockW > 0 && dockH > 0) restingPosition(dockGlass, dockLoc);
 
-        final int leftW = topLeftPill.getWidth(), leftH = topLeftPill.getHeight();
-        final int[] leftLoc = new int[2];
-        if (leftW > 0 && leftH > 0) restingPosition(topLeftPill, leftLoc);
-
         final int rightW = topRightPill.getWidth(), rightH = topRightPill.getHeight();
         final int[] rightLoc = new int[2];
         if (rightW > 0 && rightH > 0) restingPosition(topRightPill, rightLoc);
@@ -1081,17 +1055,13 @@ public final class InputActivity extends Activity {
 
         worker.execute(() -> {
             if (destroyed || gen != glassGen.get() || sharp.isRecycled()) return;
-            Bitmap dLens = null, lLens = null, rLens = null;
+            Bitmap dLens = null, rLens = null;
             try {
                 if (dockW > 0 && dockH > 0) {
                     dLens = LiquidGlass.bakeSurface(sharp, dockFrost, dockLoc[0], dockLoc[1],
                             dockW, dockH, dockGlass.radius, cl, false, disp);
                 }
                 float pillR = Ui.dp(ControlBar.HEIGHT / 2f);
-                if (leftW > 0 && leftH > 0 && mode == MODE_PREVIEW) {
-                    lLens = LiquidGlass.bakeSurface(sharp, dockFrost, leftLoc[0], leftLoc[1],
-                            leftW, leftH, pillR, cl, true, disp);
-                }
                 if (rightW > 0 && rightH > 0 && mode == MODE_PREVIEW) {
                     rLens = LiquidGlass.bakeSurface(sharp, dockFrost, rightLoc[0], rightLoc[1],
                             rightW, rightH, pillR, cl, true, disp);
@@ -1099,18 +1069,15 @@ public final class InputActivity extends Activity {
             } catch (RuntimeException ignored) {
                 // Defensive guard if teardown recycles bitmaps mid-bake.
                 recycleBitmap(dLens);
-                recycleBitmap(lLens);
                 recycleBitmap(rLens);
                 return;
             }
 
             final Bitmap dFinal = dLens;
-            final Bitmap lFinal = lLens;
             final Bitmap rFinal = rLens;
             ui.post(() -> {
                 if (destroyed || gen != glassGen.get() || isFinishing() || isDestroyed()) {
                     recycleBitmap(dFinal);
-                    recycleBitmap(lFinal);
                     recycleBitmap(rFinal);
                     return;
                 }
@@ -1118,10 +1085,6 @@ public final class InputActivity extends Activity {
                     dockRefract = dFinal;
                     dockGlass.setRefracted(dFinal);
                     dockGlass.refreshGlass();
-                }
-                if (lFinal != null) {
-                    leftPillRefract = lFinal;
-                    applyPillFrost(topLeftPill, lFinal);
                 }
                 if (rFinal != null) {
                     rightPillRefract = rFinal;

@@ -60,7 +60,7 @@ public class HomeActivity extends Activity
     private Runnable pendingCrossfade;
     private Bitmap pendingCrossfadeBmp;
     private int lastDockL, lastDockT, lastDockW, lastDockH;
-    private int lastWeatherW, lastWeatherH, lastInputsPillL, lastInputsPillW, lastInputsPillH, lastBarW, lastBarH;
+    private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
     private boolean barExpanded;
     private final java.util.concurrent.atomic.AtomicInteger glassGen =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -71,7 +71,7 @@ public class HomeActivity extends Activity
     private GridPanel grid;
     private NowPlayingCard nowPlaying;
     private ControlBar controlBar;
-    private LinearLayout topLeftRow, weather, inputsPill;
+    private LinearLayout topLeftRow, weather;
     private ImageView weatherIcon;
     private TextView weatherTemp;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -88,9 +88,10 @@ public class HomeActivity extends Activity
     private AppMenu appMenu;
     private WeatherPanel weatherPanel;
     private HomeSettings homeSettings;
+    private AppStoreOverlay appStore;
+    private IconPicker iconPicker;
     private InputsController inputs;
     private boolean inputsActive, inputsFullscreen, inputsLive;
-    private View inputsReturn;
     /** Package last opened from Halo: Android protects it as the "previous" app. */
     private String lastLaunched;
 
@@ -99,6 +100,13 @@ public class HomeActivity extends Activity
     private AppTile focused, moving;
     private View sidebarReturn;
     private boolean dirty;
+    private long ownLaunchAt;
+    private int revealGen;
+    private boolean awaitingReveal;
+    private boolean revealAnimStaged;
+    private boolean pendingReturnAnim;
+    private android.view.ViewTreeObserver.OnDrawListener pendingRevealDraw;
+    private Runnable pendingRevealFallback;
 
     private final BroadcastReceiver packages = new BroadcastReceiver() {
         @Override
@@ -146,12 +154,15 @@ public class HomeActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        clearPendingReveal();
         glassGen.incrementAndGet();
         ui.removeCallbacksAndMessages(null);
         pendingCrossfade = null;
         unregisterReceiver(packages);
         unregisterReceiver(ticks);
         if (fx != null) fx.release();
+        if (appStore != null) appStore.release();
+        if (iconPicker != null) iconPicker.stopServer();
         if (videoBg != null) videoBg.pause();
         if (inputs != null) inputs.onDestroy();
         if (grid != null && grid.dock != null) {
@@ -159,7 +170,6 @@ public class HomeActivity extends Activity
             grid.dock.clearRefracted();
         }
         releaseFrostBackground(weather);
-        releaseFrostBackground(inputsPill);
         releaseFrostBackground(controlBar);
         if (bgSharp != null) bgSharp.setImageDrawable(null);
         if (bgFrost != null) bgFrost.setImageDrawable(null);
@@ -227,9 +237,13 @@ public class HomeActivity extends Activity
         }
         if (dirty) reload();
         syncVideo();
+        ensureBackdropVisible();
+        boolean animate = pendingReturnAnim || Guard.isCovering();
+        pendingReturnAnim = false;
+        scheduleHomeReveal(animate);
         if (root != null) {
             root.postOnAnimation(() -> {
-                if (inFront) Guard.shown();
+                if (inFront && !anyOverlayOpen() && getCurrentFocus() == null) focusFirst();
             });
         }
     }
@@ -237,8 +251,40 @@ public class HomeActivity extends Activity
     @Override
     protected void onPause() {
         inFront = false;
+        revealGen++;
+        awaitingReveal = false;
+        clearPendingReveal();
+        if (revealAnimStaged) restoreStagedReturnViews();
         if (videoBg != null) videoBg.pause();
+        if (appStore != null) appStore.stopServer();
+        if (iconPicker != null) iconPicker.stopServer();
         super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && awaitingReveal && inFront && root != null) {
+            final int gen = revealGen;
+            root.postOnAnimation(() -> {
+                if (gen == revealGen && inFront) commitHomeReveal(gen);
+            });
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        long dt = android.os.SystemClock.uptimeMillis() - ownLaunchAt;
+        if (dt > 700L && !Guard.isPaused()) {
+            Guard.preCover();
+        }
+    }
+
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        ownLaunchAt = android.os.SystemClock.uptimeMillis();
+        super.startActivityForResult(intent, requestCode, options);
     }
 
     @Override
@@ -251,15 +297,10 @@ public class HomeActivity extends Activity
     }
 
     @Override
-    public void onEnterAnimationComplete() {
-        super.onEnterAnimationComplete();
-        if (inFront) Guard.shown();
-    }
-
-    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        boolean hadOverlay = (inputs != null && inputs.isActive()) || anyOverlayOpen() || moving != null || currentRow > 0;
         // Home pressed while already home: close everything and go back to the top, like tvOS.
         if (inputs != null && inputs.isActive()) {
             restoreHomeFromInputsImmediate();
@@ -271,13 +312,163 @@ public class HomeActivity extends Activity
         dropdown.hide();
         sidebar.close();
         homeSettings.close();
+        if (appStore != null) appStore.close();
+        if (iconPicker != null) iconPicker.close();
         if (moving != null) endMove();
         setMainFocus(true);
         focusFirst();
-        if (root != null) {
-            root.postOnAnimation(() -> {
-                if (inFront) Guard.shown();
+        ensureBackdropVisible();
+        boolean animate = Guard.isCovering() || hadOverlay;
+        if (inFront) {
+            scheduleHomeReveal(animate);
+        } else {
+            pendingReturnAnim = animate;
+        }
+    }
+
+    private void ensureBackdropVisible() {
+        if (inputsActive && inputsLive) return;
+        if (bgSharp != null) bgSharp.animate().cancel();
+        if (bgArt != null) bgArt.animate().cancel();
+        if (artKey != null && bgArt != null && bgArt.getDrawable() != null) {
+            bgArt.setVisibility(View.VISIBLE);
+            bgArt.setAlpha(1f);
+        } else if (bgSharp != null) {
+            bgSharp.setVisibility(View.VISIBLE);
+            bgSharp.setAlpha(1f);
+        }
+        if (bgFrost != null && !inputsActive) {
+            bgFrost.animate().cancel();
+            bgFrost.setAlpha(currentRow > 0 ? 1f : 0f);
+        }
+    }
+
+    private void clearPendingRevealDraw() {
+        if (pendingRevealDraw != null) {
+            if (root != null) {
+                android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    vto.removeOnDrawListener(pendingRevealDraw);
+                }
+            }
+            pendingRevealDraw = null;
+        }
+    }
+
+    private void clearPendingReveal() {
+        clearPendingRevealDraw();
+        if (pendingRevealFallback != null) {
+            ui.removeCallbacks(pendingRevealFallback);
+            pendingRevealFallback = null;
+        }
+    }
+
+    private void restoreStagedReturnViews() {
+        if (content != null) content.animate().cancel();
+        if (topLeftRow != null) topLeftRow.animate().cancel();
+        if (controlBar != null) controlBar.animate().cancel();
+        if (!inputsActive) {
+            if (content != null) {
+                content.setScaleX(1f);
+                content.setScaleY(1f);
+                content.setAlpha(1f);
+                content.setTranslationY(contentRestY());
+            }
+            float topA = currentRow <= 0 ? 1f : 0f;
+            float topY = currentRow <= 0 ? 0f : -Ui.dp(12);
+            if (topLeftRow != null) {
+                topLeftRow.setAlpha(topA);
+                topLeftRow.setTranslationY(topY);
+            }
+            if (controlBar != null) {
+                controlBar.setAlpha(topA);
+                controlBar.setTranslationY(topY);
+            }
+        }
+        revealAnimStaged = false;
+    }
+
+    private void stageHomeReturnAnim() {
+        if (root == null || content == null || inputsActive) return;
+        ensureBackdropVisible();
+        content.animate().cancel();
+        if (root.getWidth() > 0 && root.getHeight() > 0) {
+            content.setPivotX(root.getWidth() * 0.5f);
+            content.setPivotY(root.getHeight() * 0.52f);
+        }
+        content.setVisibility(View.VISIBLE);
+        content.setScaleX(0.95f);
+        content.setScaleY(0.95f);
+        content.setAlpha(0f);
+        content.setTranslationY(contentRestY() + Ui.dp(12));
+        if (currentRow <= 0) {
+            if (topLeftRow != null) {
+                topLeftRow.animate().cancel();
+                topLeftRow.setAlpha(0f);
+                topLeftRow.setTranslationY(-Ui.dp(8));
+            }
+            if (controlBar != null) {
+                controlBar.animate().cancel();
+                controlBar.setAlpha(0f);
+                controlBar.setTranslationY(-Ui.dp(8));
+            }
+        }
+        revealAnimStaged = true;
+    }
+
+    private void scheduleHomeReveal(boolean animate) {
+        clearPendingReveal();
+        final int gen = ++revealGen;
+        awaitingReveal = true;
+        if (animate && !revealAnimStaged) stageHomeReturnAnim();
+        if (root == null) {
+            commitHomeReveal(gen);
+            return;
+        }
+        pendingRevealDraw = () -> {
+            if (gen != revealGen) return;
+            root.post(() -> {
+                if (gen != revealGen) return;
+                clearPendingRevealDraw();
+                root.postOnAnimation(() -> {
+                    if (gen == revealGen && inFront && hasWindowFocus()) commitHomeReveal(gen);
+                });
             });
+        };
+        root.getViewTreeObserver().addOnDrawListener(pendingRevealDraw);
+        pendingRevealFallback = () -> {
+            if (gen == revealGen && inFront) commitHomeReveal(gen);
+        };
+        ui.postDelayed(pendingRevealFallback, 160L);
+        root.invalidate();
+    }
+
+    private void commitHomeReveal(int gen) {
+        if (gen != revealGen || !awaitingReveal) return;
+        awaitingReveal = false;
+        clearPendingReveal();
+        Guard.shown();
+        if (revealAnimStaged) {
+            revealAnimStaged = false;
+            if (!inputsActive) {
+                if (content != null) {
+                    content.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(contentRestY())
+                            .setDuration(300).setInterpolator(Spring.PANEL)
+                            .setUpdateListener(a -> {
+                                if (grid != null && grid.dock != null) grid.dock.invalidate();
+                            }).start();
+                }
+                if (currentRow <= 0) {
+                    if (topLeftRow != null) {
+                        topLeftRow.animate().alpha(1f).translationY(0f)
+                                .setDuration(260).setInterpolator(Spring.PANEL).start();
+                    }
+                    if (controlBar != null) {
+                        controlBar.animate().alpha(1f).translationY(0f)
+                                .setDuration(260).setInterpolator(Spring.PANEL).start();
+                    }
+                }
+            }
         }
     }
 
@@ -344,7 +535,7 @@ public class HomeActivity extends Activity
         root.addView(controlBar, clp);
         nowPlaying.setUpTarget(controlBar.buttons[ControlBar.PROFILE]);
 
-        // Top-left pills: weather (if shown) + TV Inputs pill, hugging each other at 28dp from top-left.
+        // Top-left weather pill at 28dp from top-left.
         topLeftRow = new LinearLayout(this);
         topLeftRow.setOrientation(LinearLayout.HORIZONTAL);
         topLeftRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -381,46 +572,10 @@ public class HomeActivity extends Activity
         weather.setOnClickListener(v -> openWeather());
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 Ui.dp(ControlBar.HEIGHT));
-        wlp.rightMargin = Ui.dp(10);
         topLeftRow.addView(weather, wlp);
         weather.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
             int w = right - left, h = bottom - top;
             if (w > 0 && h > 0 && (w != lastWeatherW || h != lastWeatherH)) {
-                rebuildGlass();
-            }
-        });
-
-        inputsPill = new LinearLayout(this);
-        inputsPill.setOrientation(LinearLayout.HORIZONTAL);
-        inputsPill.setGravity(Gravity.CENTER_VERTICAL);
-        inputsPill.setPadding(Ui.dp(11), 0, Ui.dp(13), 0);
-        ImageView ipIcon = new ImageView(this);
-        ipIcon.setImageResource(R.drawable.ic_tv);
-        ipIcon.setImageTintList(android.content.res.ColorStateList.valueOf(0xF2FFFFFF));
-        inputsPill.addView(ipIcon, new LinearLayout.LayoutParams(Ui.dp(13.5f), Ui.dp(13.5f)));
-        TextView ipLabel = new TextView(this);
-        ipLabel.setText("TV Inputs");
-        ipLabel.setTextSize(12.5f);
-        ipLabel.setTypeface(Ui.font(640));
-        ipLabel.setTextColor(0xF2FFFFFF);
-        ipLabel.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams ipl = new LinearLayout.LayoutParams(-2, -2);
-        ipl.leftMargin = Ui.dp(6);
-        inputsPill.addView(ipLabel, ipl);
-        inputsPill.setFocusable(true);
-        android.graphics.drawable.StateListDrawable ipf = new android.graphics.drawable.StateListDrawable();
-        ipf.addState(new int[] {android.R.attr.state_focused}, Glass.glassLit(ControlBar.HEIGHT / 2f));
-        ipf.setEnterFadeDuration(120);
-        ipf.setExitFadeDuration(120);
-        inputsPill.setForeground(ipf);
-        inputsPill.setOnFocusChangeListener((v, f) -> v.animate().scaleX(f ? 1.08f : 1f).scaleY(f ? 1.08f : 1f)
-                .setDuration(300).setInterpolator(Spring.FOCUS).start());
-        inputsPill.setOnClickListener(v -> openInputs());
-        topLeftRow.addView(inputsPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                Ui.dp(ControlBar.HEIGHT)));
-        inputsPill.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
-            int w = right - left, h = bottom - top;
-            if (w > 0 && h > 0 && (left != lastInputsPillL || w != lastInputsPillW || h != lastInputsPillH)) {
                 rebuildGlass();
             }
         });
@@ -463,6 +618,7 @@ public class HomeActivity extends Activity
         root.addView(weatherPanel, match());
         homeSettings = new HomeSettings(this, new HomeSettings.Host() {
             @Override public void onSettingsClosed() {
+                if (appStore != null && appStore.isOpen()) return;
                 setMainFocus(true);
                 focusFirst();
             }
@@ -488,6 +644,9 @@ public class HomeActivity extends Activity
             @Override public void onAppsChanged() {
                 reload();
             }
+            @Override public void openAppStore() {
+                HomeActivity.this.openAppStore();
+            }
             @Override public void onProfileNameChanged() {
                 controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
             }
@@ -500,6 +659,31 @@ public class HomeActivity extends Activity
             }
         }, repo, fx, prefs);
         root.addView(homeSettings, match());
+
+        appStore = new AppStoreOverlay(this, new AppStoreOverlay.Host() {
+            @Override public void onAppStoreClosed() {
+                setMainFocus(true);
+                if (focused != null && focused.getParent() != null) focused.requestFocus();
+                else focusFirst();
+            }
+            @Override public void onAppsChanged() {
+                reload();
+            }
+        }, repo);
+        root.addView(appStore, match());
+
+        iconPicker = new IconPicker(this, new IconPicker.Host() {
+            @Override public void onIconPickerClosed() {
+                setMainFocus(true);
+                if (focused != null && focused.getParent() != null) focused.requestFocus();
+                else focusFirst();
+            }
+            @Override public void onIconChanged(String pkg) {
+                repo.forget(pkg);
+                reload();
+            }
+        }, repo);
+        root.addView(iconPicker, match());
 
         root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldV, newV) -> {
             boolean inBar = newV != null && (isInside(newV, controlBar) || dropdown.isOpen());
@@ -542,10 +726,10 @@ public class HomeActivity extends Activity
      * with baked crystal pill lenses when available.
      */
     private void setGlass(Bitmap frost) {
-        setGlass(frost, null, null, null);
+        setGlass(frost, null, null);
     }
 
-    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap inputsPillLens, Bitmap barLens) {
+    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap barLens) {
         grid.dock.setFrost(frost);
         // The top pills are Apple's *clear* glass: the backdrop shows through almost unchanged
         // (a whisper of darkening), with a bright rim catching the light.
@@ -560,23 +744,17 @@ public class HomeActivity extends Activity
         int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
         int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
         android.graphics.drawable.Drawable oldW = weather.getBackground();
-        android.graphics.drawable.Drawable oldIp = inputsPill.getBackground();
         android.graphics.drawable.Drawable oldB = controlBar.getBackground();
         FrostDrawable wfd = new FrostDrawable(weather, sharp, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
         wfd.setRefracted(weatherLens);
         weather.setBackground(wfd);
-        FrostDrawable ipfd = new FrostDrawable(inputsPill, sharp, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
-        ipfd.setRefracted(inputsPillLens);
-        inputsPill.setBackground(ipfd);
         FrostDrawable bfd = new FrostDrawable(controlBar, sharp, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
         bfd.setRefracted(barLens);
         controlBar.setBackground(bfd);
         controlBar.getBackground().setAlpha(bgAlpha);
         if (oldW instanceof FrostDrawable) ((FrostDrawable) oldW).releaseRefracted();
-        if (oldIp instanceof FrostDrawable) ((FrostDrawable) oldIp).releaseRefracted();
         if (oldB instanceof FrostDrawable) ((FrostDrawable) oldB).releaseRefracted();
     }
 
@@ -605,16 +783,6 @@ public class HomeActivity extends Activity
             lastWeatherW = weatherW;
             lastWeatherH = weatherH;
         }
-        final int ipLocalL = inputsPill.getLeft();
-        final int inputsPillLeft = topLeftRow.getLeft() + ipLocalL;
-        final int inputsPillTop = topLeftRow.getTop() + inputsPill.getTop();
-        final int inputsPillW = inputsPill.getVisibility() == View.VISIBLE ? inputsPill.getWidth() : 0;
-        final int inputsPillH = inputsPill.getVisibility() == View.VISIBLE ? inputsPill.getHeight() : 0;
-        if (inputsPillW > 0 && inputsPillH > 0) {
-            lastInputsPillL = ipLocalL;
-            lastInputsPillW = inputsPillW;
-            lastInputsPillH = inputsPillH;
-        }
         final boolean barRest = isBarAtRest();
         final int barLeft = controlBar.getLeft(), barTop = controlBar.getTop();
         final int barW = barRest ? controlBar.getWidth() : 0;
@@ -636,7 +804,6 @@ public class HomeActivity extends Activity
             Bitmap dock = Art.toScreen(Art.dockBlur(srcFinal, cl), dm);
             Bitmap refracted = null;
             Bitmap wLens = null;
-            Bitmap ipLens = null;
             Bitmap bLens = null;
             if (doRefract) {
                 if (dockW > 0 && dockH > 0) {
@@ -654,13 +821,6 @@ public class HomeActivity extends Activity
                     } catch (Exception ignored) {
                     }
                 }
-                if (inputsPillW > 0 && inputsPillH > 0) {
-                    try {
-                        ipLens = LiquidGlass.bakeSurface(srcFinal, dock, inputsPillLeft, inputsPillTop,
-                                inputsPillW, inputsPillH, pillR, cl, true, disp);
-                    } catch (Exception ignored) {
-                    }
-                }
                 if (barW > 0 && barH > 0) {
                     try {
                         bLens = LiquidGlass.bakeSurface(srcFinal, dock, barLeft, barTop,
@@ -671,20 +831,18 @@ public class HomeActivity extends Activity
             }
             final Bitmap refractedFinal = refracted;
             final Bitmap wLensFinal = wLens;
-            final Bitmap ipLensFinal = ipLens;
             final Bitmap bLensFinal = bLens;
             ui.post(() -> {
                 if (gen != glassGen.get() || isDestroyed() || isFinishing()) {
                     if (dock != null && dock != srcFinal && !dock.isRecycled()) dock.recycle();
                     if (refractedFinal != null && !refractedFinal.isRecycled()) refractedFinal.recycle();
                     if (wLensFinal != null && !wLensFinal.isRecycled()) wLensFinal.recycle();
-                    if (ipLensFinal != null && !ipLensFinal.isRecycled()) ipLensFinal.recycle();
                     if (bLensFinal != null && !bLensFinal.isRecycled()) bLensFinal.recycle();
                     return;
                 }
                 final Bitmap prevDock = wallpaperDock;
                 wallpaperDock = dock;
-                setGlass(dock, wLensFinal, ipLensFinal, bLensFinal);
+                setGlass(dock, wLensFinal, bLensFinal);
                 grid.dock.setRefracted(refractedFinal);
                 grid.dock.refreshGlass();
                 if (inputs != null) inputs.setGlassFrost(dock, null);
@@ -735,10 +893,9 @@ public class HomeActivity extends Activity
         });
     }
 
-    /** Left from the first capsule button reaches the inputs/weather pills, and right comes back. */
+    /** Left from the first capsule button reaches the weather pill, and right comes back. */
     private void linkWeather() {
         if (weather.getId() == View.NO_ID) weather.setId(View.generateViewId());
-        if (inputsPill.getId() == View.NO_ID) inputsPill.setId(View.generateViewId());
         View first = null;
         for (View b : controlBar.buttons) {
             if (b == null) continue;
@@ -746,12 +903,9 @@ public class HomeActivity extends Activity
             if (b.getVisibility() == View.VISIBLE && b.isShown() && (first == null || b.getLeft() + ((View) b.getParent()).getLeft() < first.getLeft() + ((View) first.getParent()).getLeft())) first = b;
         }
         boolean showW = weather.getVisibility() == View.VISIBLE;
-        boolean showIp = inputsPill.getVisibility() == View.VISIBLE;
-        weather.setNextFocusRightId(showIp ? inputsPill.getId() : (first != null ? first.getId() : View.NO_ID));
-        inputsPill.setNextFocusLeftId(showW ? weather.getId() : View.NO_ID);
-        inputsPill.setNextFocusRightId(first != null ? first.getId() : View.NO_ID);
+        weather.setNextFocusRightId(first != null ? first.getId() : View.NO_ID);
         if (first == null) return;
-        first.setNextFocusLeftId(showIp ? inputsPill.getId() : (showW ? weather.getId() : View.NO_ID));
+        first.setNextFocusLeftId(showW ? weather.getId() : View.NO_ID);
     }
 
     private void openWeather() {
@@ -1142,6 +1296,10 @@ public class HomeActivity extends Activity
 
     @Override
     public void launchApp(AppEntry e) {
+        if (AppRepo.STORE_PKG.equals(e.pkg)) {
+            openAppStore();
+            return;
+        }
         lastLaunched = e.pkg;
         if ("com.amazon.tv.launcher".equals(e.pkg)) Guard.pause();
         Intent intent = e.intent;
@@ -1200,6 +1358,8 @@ public class HomeActivity extends Activity
     private boolean anyOverlayOpen() {
         return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen()
                 || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen()
+                || (appStore != null && appStore.isOpen())
+                || (iconPicker != null && iconPicker.isOpen())
                 || (inputs != null && inputs.isActive());
     }
 
@@ -1213,14 +1373,14 @@ public class HomeActivity extends Activity
 
     void openInputs() {
         if (inputs == null) return;
-        View cur = getCurrentFocus();
-        inputsReturn = (cur == inputsPill) ? cur : null;
         menu.hide(false);
         appMenu.hide();
         weatherPanel.hide();
         dropdown.hide();
         sidebar.close();
         homeSettings.close();
+        if (appStore != null) appStore.close();
+        if (iconPicker != null) iconPicker.close();
         if (moving != null) endMove();
         inputs.open();
     }
@@ -1229,7 +1389,6 @@ public class HomeActivity extends Activity
         inputsActive = false;
         inputsFullscreen = false;
         inputsLive = false;
-        inputsReturn = null;
         bgSharp.animate().cancel();
         bgArt.animate().cancel();
         bgFrost.animate().cancel();
@@ -1248,6 +1407,8 @@ public class HomeActivity extends Activity
         if (grid != null && grid.dock != null) grid.dock.setScrolling(false);
         bgFrost.setAlpha(0f);
         content.setVisibility(View.VISIBLE);
+        content.setScaleX(1f);
+        content.setScaleY(1f);
         content.setAlpha(1f);
         content.setTranslationY(0f);
         topLeftRow.setVisibility(View.VISIBLE);
@@ -1326,7 +1487,7 @@ public class HomeActivity extends Activity
             controlBar.animate().cancel();
 
             content.setVisibility(View.VISIBLE);
-            content.animate().alpha(1f).translationY(contentRestY())
+            content.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(contentRestY())
                     .setDuration(360).setInterpolator(Spring.PANEL).start();
             topLeftRow.setVisibility(View.VISIBLE);
             topLeftRow.animate().alpha(currentRow > 0 ? 0f : 1f).translationY(currentRow > 0 ? -Ui.dp(12) : 0f)
@@ -1336,13 +1497,7 @@ public class HomeActivity extends Activity
                     .setDuration(360).setInterpolator(Spring.PANEL).start();
 
             setMainFocus(true);
-            View restore = inputsReturn;
-            inputsReturn = null;
-            if (restore == inputsPill && inputsPill.getVisibility() == View.VISIBLE) {
-                inputsPill.requestFocus();
-            } else {
-                focusFirst();
-            }
+            focusFirst();
 
             if (artKey != null && bgArt.getDrawable() != null) {
                 bgArt.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
@@ -1497,6 +1652,40 @@ public class HomeActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (iconPicker != null && iconPicker.isOpen()) {
+            if (iconPicker.handleKeyEvent(e)) return true;
+            int dir = direction(e.getKeyCode());
+            if (dir != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, iconPicker)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, iconPicker)) next.requestFocus();
+                    } else {
+                        iconPicker.focusDefault();
+                    }
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
+        if (appStore != null && appStore.isOpen()) {
+            if (appStore.handleKeyEvent(e)) return true;
+            int dir = direction(e.getKeyCode());
+            if (dir != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, appStore)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, appStore)) next.requestFocus();
+                    } else {
+                        appStore.focusDefault();
+                    }
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
         if (homeSettings.isOpen()) {
             if (homeSettings.handleKeyEvent(e)) return true;
             int code = e.getKeyCode();
@@ -1542,16 +1731,15 @@ public class HomeActivity extends Activity
             }
             return true;
         }
-        // Top bar: step explicitly through weather ↔ inputsPill ↔ capsule buttons (they may still be mid-
+        // Top bar: step explicitly through weather ↔ capsule buttons (they may still be mid-
         // expansion, with zero width, so focus search can't find them).
         if (e.getAction() == KeyEvent.ACTION_DOWN && !anyOverlayOpen() && moving == null) {
             int dir = direction(e.getKeyCode());
             View cur = getCurrentFocus();
             if ((dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT) && cur != null
-                    && (cur == weather || cur == inputsPill || isInside(cur, controlBar))) {
+                    && (cur == weather || isInside(cur, controlBar))) {
                 List<View> bar = new ArrayList<>();
                 if (weather.getVisibility() == View.VISIBLE) bar.add(weather);
-                if (inputsPill.getVisibility() == View.VISIBLE) bar.add(inputsPill);
                 for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES, ControlBar.INPUTS,
                         ControlBar.HOME, ControlBar.CONTROLS, ControlBar.PROFILE}) {
                     View v = controlBar.buttons[b];
@@ -1569,20 +1757,19 @@ public class HomeActivity extends Activity
                 }
                 return true;
             }
-            // Up to the top row goes to whichever side is nearer: the weather/inputs pill on the left
+            // Up to the top row goes to whichever side is nearer: the weather pill on the left
             // half of the screen, the top-right capsule on the right half.
-            if (dir == View.FOCUS_UP && cur != null
-                    && (weather.getVisibility() == View.VISIBLE || inputsPill.getVisibility() == View.VISIBLE)
+            if (dir == View.FOCUS_UP && cur != null && weather.getVisibility() == View.VISIBLE
                     && (isInside(cur, nowPlaying) || (cur instanceof AppTile && grid.tiles.indexOf(cur) >= 0
                         && grid.tiles.indexOf(cur) < GridPanel.COLS && !nowPlaying.hasMedia()))) {
                 int[] l = new int[2];
                 cur.getLocationOnScreen(l);
                 boolean leftSide = l[0] + cur.getWidth() / 2 < getResources().getDisplayMetrics().widthPixels / 2;
-                if (leftSide) (weather.getVisibility() == View.VISIBLE ? weather : inputsPill).requestFocus();
+                if (leftSide) weather.requestFocus();
                 else controlBar.buttons[ControlBar.PROFILE].requestFocus();
                 return true;
             }
-            if (dir == View.FOCUS_DOWN && (cur == weather || cur == inputsPill)) {
+            if (dir == View.FOCUS_DOWN && cur == weather) {
                 if (nowPlaying.hasMedia()) nowPlaying.requestFocus(); else focusFirst();
                 return true;
             }
@@ -1613,8 +1800,8 @@ public class HomeActivity extends Activity
                     }
                 }
                 View next = cur.focusSearch(dir);
-                // Left at the grid's edge opens the sidebar; it must not hop up to the top-left pills.
-                if (next == null || (dir == View.FOCUS_LEFT && (next == weather || next == inputsPill) && cur != weather && cur != inputsPill)
+                // Left at the grid's edge opens the sidebar; it must not hop up to the weather pill.
+                if (next == null || (dir == View.FOCUS_LEFT && next == weather && cur != weather)
                         || (sidebar.isOpen() && !isInside(next, sidebar))
                         || (dropdown.isOpen() && !isInside(next, dropdown))) {
                     if (sidebar.isOpen()) {
@@ -1659,7 +1846,9 @@ public class HomeActivity extends Activity
 
     @Override
     public void onBackPressed() {
-        if (homeSettings.isOpen()) homeSettings.close();
+        if (iconPicker != null && iconPicker.isOpen()) iconPicker.close();
+        else if (appStore != null && appStore.isOpen()) appStore.close();
+        else if (homeSettings.isOpen()) homeSettings.close();
         else if (inputs != null && inputs.isActive()) inputs.exitAnimated();
         else if (weatherPanel.isOpen()) weatherPanel.hide();
         else if (appMenu.isOpen()) appMenu.hide();
@@ -1733,6 +1922,7 @@ public class HomeActivity extends Activity
 
     @Override
     public void onSidebarClosed() {
+        if (anyOverlayOpen()) return;
         setMainFocus(true);
         if (sidebarReturn != null && sidebarReturn.isShown()) sidebarReturn.requestFocus(); else focusFirst();
     }
@@ -1740,6 +1930,17 @@ public class HomeActivity extends Activity
     @Override
     public void showHomeScreenSettings() {
         openHomeSettings();
+    }
+
+    @Override
+    public void openAppStore() {
+        setMainFocus(false);
+        appStore.open(snapshotBlurred());
+    }
+
+    private void openIconPicker(AppEntry e) {
+        setMainFocus(false);
+        iconPicker.open(e, snapshotBlurred());
     }
 
     private void openHomeSettings() {
@@ -1997,20 +2198,24 @@ public class HomeActivity extends Activity
         boolean system = isSystem(e.pkg);
         List<AppMenu.Item> items = new ArrayList<>();
         items.add(new AppMenu.Item("Move", R.drawable.ic_move, false, () -> startMove(t)));
+        items.add(new AppMenu.Item("Customize Icon", R.drawable.ic_brush, false, () -> openIconPicker(e)));
         items.add(new AppMenu.Item("Close App", R.drawable.ic_close, false, () -> closeApp(e)));
         items.add(new AppMenu.Item("Hide from Home Screen", R.drawable.ic_hide, false, () -> {
             repo.setHidden(e.key, true);
             focused = null;
             reload();
         }));
-        items.add(new AppMenu.Item("App Info", R.drawable.ic_info, false, () -> Actions.start(this,
-                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", e.pkg, null)))));
-        if (!system) {
+        if (!AppRepo.STORE_PKG.equals(e.pkg)) {
+            items.add(new AppMenu.Item("App Info", R.drawable.ic_info, false, () -> Actions.start(this,
+                    new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", e.pkg, null)))));
+        }
+        if (!system && !AppRepo.STORE_PKG.equals(e.pkg)) {
             items.add(new AppMenu.Item("Delete App", R.drawable.ic_trash, true, () -> Actions.start(this,
                     new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", e.pkg, null)))));
         }
         setMainFocus(false);
         appMenu.show(t, e.label, items, snapshotBlurred(), () -> {
+            if (iconPicker != null && iconPicker.isOpen()) return;
             setMainFocus(true);
             if (moving == null && t.getParent() != null) t.requestFocus();
         });

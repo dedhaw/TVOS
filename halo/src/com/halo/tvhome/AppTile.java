@@ -7,6 +7,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -33,6 +34,7 @@ final class AppTile extends View {
     private final Paint gloss = new Paint();
     private final Matrix sheenMatrix = new Matrix();
     private final RectF rect = new RectF();
+    private final Path clipPath = new Path(), edgePath = new Path(), prismPath = new Path();
     private final float radius = Ui.dp(GridPanel.TILE_RADIUS);
     private float glow;
     private ValueAnimator sheenAnim, wiggleAnim;
@@ -47,6 +49,12 @@ final class AppTile extends View {
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View v, Outline o) {
+                if (!clipPath.isEmpty()) {
+                    try {
+                        o.setConvexPath(clipPath);
+                        return;
+                    } catch (Exception ignored) {}
+                }
                 o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
             }
         });
@@ -70,6 +78,12 @@ final class AppTile extends View {
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         if (w <= 0 || h <= 0) return;
+        Squircle.set(clipPath, 0, 0, w, h, radius);
+        float in = edge.getStrokeWidth() * 0.5f;
+        Squircle.set(edgePath, in, in, w - in, h - in, Math.max(0f, radius - in));
+        float in2 = in + prismEdge.getStrokeWidth() * 0.5f;
+        Squircle.set(prismPath, in2, in2, w - in2, h - in2, Math.max(0f, radius - in2));
+        invalidateOutline();
         gloss.setShader(new RadialGradient(0, 0, w * 0.85f,
                 new int[] {0x6BFFFFFF, 0x26FFFFFF, 0x00FFFFFF}, new float[] {0f, 0.45f, 1f},
                 Shader.TileMode.CLAMP));
@@ -127,21 +141,18 @@ final class AppTile extends View {
         }
         if (g > 0f) {
             gloss.setAlpha(Math.round(255 * g));
-            c.drawRoundRect(rect, radius, radius, gloss);
+            c.drawPath(clipPath, gloss);
         }
-        float in = edge.getStrokeWidth() / 2;
-        rect.inset(in, in);
         if (g < 1f) {
             edge.setAlpha(Math.round(255 * (1f - g)));
-            c.drawRoundRect(rect, radius, radius, edge);
+            c.drawPath(edgePath, edge);
         }
         if (g > 0f) {
             focusEdge.setAlpha(Math.round(255 * g));
-            c.drawRoundRect(rect, radius, radius, focusEdge);
+            c.drawPath(edgePath, focusEdge);
             if (GlassConfig.dispersion() && !GlassConfig.lighterMode()) {
-                rect.inset(in, in);
                 prismEdge.setAlpha(Math.round(255 * g));
-                c.drawRoundRect(rect, Math.max(0f, radius - in), Math.max(0f, radius - in), prismEdge);
+                c.drawPath(prismPath, prismEdge);
             }
         }
     }
