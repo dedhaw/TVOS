@@ -91,6 +91,7 @@ public final class InputActivity extends Activity {
     private String extraId;
     private String extraName;
     private String tunedId;
+    private int tuneAttempts;
     private boolean videoLive;
     private String lastErrorText;
     private boolean clockRegistered;
@@ -140,7 +141,9 @@ public final class InputActivity extends Activity {
     private final TvView.TvInputCallback watch = new TvView.TvInputCallback() {
         @Override
         public void onConnectionFailed(String inputId) {
-            if (tunedId != null && tunedId.equals(inputId)) onSignalState(FAILED);
+            if (tunedId != null && tunedId.equals(inputId) && !retryTune(inputId)) {
+                onSignalState(FAILED);
+            }
         }
 
         @Override
@@ -851,6 +854,7 @@ public final class InputActivity extends Activity {
         cancelPreviewTune();
         ui.removeCallbacks(noSignal);
         tunedId = id;
+        tuneAttempts = 0;
         videoLive = false;
         lastErrorText = null;
         refreshCardStates();
@@ -867,9 +871,26 @@ public final class InputActivity extends Activity {
             onSignalState(FAILED);
             return;
         }
+        startTune(id);
+    }
+
+    private void startTune(String id) {
+        if (tvView == null || id == null) return;
+        tuneAttempts++;
         tvView.setStreamVolume(1f);
         tvView.tune(id, TvContract.buildChannelUriForPassthroughInput(id));
         ui.postDelayed(noSignal, SIGNAL_MS);
+    }
+
+    private boolean retryTune(String id) {
+        if (destroyed || isFinishing() || tvView == null || tuneAttempts >= 2) return false;
+        tuneAttempts = 2;
+        ui.removeCallbacks(noSignal);
+        ui.postDelayed(() -> {
+            if (destroyed || isFinishing() || !id.equals(tunedId) || tvView == null) return;
+            startTune(id);
+        }, 350L);
+        return true;
     }
 
     private void onSignalState(String text) {
