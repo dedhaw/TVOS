@@ -1023,7 +1023,6 @@ public final class InputActivity extends Activity {
 
     private void loadBackdropAndGlass() {
         final String wallName = prefs.getString("wallpaper", "Coast");
-        final boolean clearStyle = prefs.getBoolean("wallpaper_clear", true);
         final DisplayMetrics dm = getResources().getDisplayMetrics();
 
         worker.execute(() -> {
@@ -1034,9 +1033,7 @@ public final class InputActivity extends Activity {
                 return;
             }
             Bitmap dock = Art.toScreen(Art.dockBlur(full, GlassConfig.clarity()), dm);
-            Bitmap screen = clearStyle
-                    ? Art.scrim(Art.toScreen(full, dm))
-                    : Art.scrim(Art.toScreen(Art.glassBlur(full), dm));
+            Bitmap screen = Art.scrim(Art.toScreen(full, dm));
             if (!full.isRecycled()) full.recycle();
 
             ui.post(() -> {

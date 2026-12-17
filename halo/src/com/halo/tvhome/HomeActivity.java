@@ -650,9 +650,6 @@ public class HomeActivity extends Activity
             @Override public void onWallpaperSelected(String name) {
                 applyWallpaperAsync(name);
             }
-            @Override public void onWallpaperStyleChanged() {
-                applyWallpaperAsync(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
-            }
             @Override public void onRotationChanged() {
                 scheduleRotation();
             }
@@ -1043,8 +1040,8 @@ public class HomeActivity extends Activity
 
     /**
      * Builds [home, scrolled-grid frost, dock frost], each pre-scaled once to the exact screen
-     * size (stretching a small bitmap every frame costs this GPU ~80ms). "Clear" style keeps the
-     * home backdrop sharp, so the glass on top has real detail to bend; "Soft" blurs it.
+     * size (stretching a small bitmap every frame costs this GPU ~80ms). The home backdrop stays
+     * sharp, so the glass on top has real detail to bend.
      */
     private Bitmap[] buildWallpaper(String name) {
         Bitmap full = Scenery.load(this, name);
@@ -1052,8 +1049,7 @@ public class HomeActivity extends Activity
         Bitmap soft = Art.toScreen(Art.blur(full), dm);
         Bitmap dock = Art.toScreen(Art.dockBlur(full, GlassConfig.clarity()), dm);
         Bitmap cover = Art.scrim(Art.glassBlur(full));
-        Bitmap home = clearStyle() ? Art.scrim(Art.toScreen(full, dm))
-                : Art.scrim(Art.toScreen(Art.glassBlur(full), dm));
+        Bitmap home = Art.scrim(Art.toScreen(full, dm));
         if (!full.isRecycled()) full.recycle();
         return new Bitmap[] {home, soft, dock, cover};
     }
@@ -1245,10 +1241,6 @@ public class HomeActivity extends Activity
         });
     }
 
-    private boolean clearStyle() {
-        return prefs.getBoolean("wallpaper_clear", true);
-    }
-
     // ---- wallpaper rotation ----------------------------------------------------------------
 
     private static final String[] ROTATE_LABELS = {"Off", "Every 15 Minutes", "Every Hour", "Every Day"};
@@ -1293,14 +1285,6 @@ public class HomeActivity extends Activity
         String next = pool.get((pool.indexOf(cur) + 1) % pool.size());
         prefs.edit().putString("wallpaper", next).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
         applyWallpaperAsync(next);
-    }
-
-    private void showWallpaperStyle() {
-        openMenu("Wallpaper Style", "Clear lets the glass show the full picture",
-                new String[] {"Clear (Unblurred)", "Soft (Blurred)"}, i -> {
-                    prefs.edit().putBoolean("wallpaper_clear", i == 0).apply();
-                    applyWallpaperAsync(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
-                });
     }
 
     private void showRotation() {
@@ -2187,7 +2171,6 @@ public class HomeActivity extends Activity
         d.header(R.drawable.ic_home, "Home Screen", null);
         d.row(R.drawable.ic_sparkles, "Home Settings…", null, then(this::openHomeSettings));
         d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::openHomeSettings));
-        d.row(R.drawable.ic_photo, "Wallpaper Style", clearStyle() ? "Clear" : "Soft", then(this::showWallpaperStyle));
         d.row(R.drawable.ic_timer, "Rotate Wallpapers", rotationStatus(),
                 then(this::showRotation));
         d.row(R.drawable.ic_photo, "Art Mode", null,
