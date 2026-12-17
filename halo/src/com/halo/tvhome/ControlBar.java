@@ -75,7 +75,7 @@ final class ControlBar extends LinearLayout {
         ring.addView(avatar, new FrameLayout.LayoutParams(-1, -1));
         ring.setFocusable(true);
         ring.setOnClickListener(x -> host.openPanel(PROFILE, x));
-        NowPlayingCard.focusScale(ring, 1.12f);
+        Glass.interactive(ring, 1.12f, true);
         addView(ring, new LayoutParams(Ui.dp(BTN), Ui.dp(BTN)));
         buttons[PROFILE] = ring;
     }
@@ -90,7 +90,7 @@ final class ControlBar extends LinearLayout {
         f.addView(i, new FrameLayout.LayoutParams(Ui.dp(13), Ui.dp(13), Gravity.CENTER));
         f.setFocusable(true);
         f.setOnClickListener(x -> host.openPanel(which, x));
-        NowPlayingCard.focusScale(f, 1.12f);
+        Glass.interactive(f, 1.12f, true);
         LayoutParams lp = new LayoutParams(Ui.dp(BTN), Ui.dp(BTN));
         lp.rightMargin = Ui.dp(BTN_GAP);
         icons.addView(f, lp);
@@ -127,11 +127,11 @@ final class ControlBar extends LinearLayout {
         float from = bg != null ? bg.getAlpha() / 255f : 1f;
         dissolve = ValueAnimator.ofFloat(from, e ? 0f : 1f);
         dissolve.setDuration(e ? 300 : 260);
-        dissolve.setInterpolator(AppTile.EASE);
+        dissolve.setInterpolator(e ? Spring.LIQUID_OPEN : Spring.LIQUID_CLOSE);
         dissolve.addUpdateListener(a -> {
             float v = (float) a.getAnimatedValue();
             android.graphics.drawable.Drawable b = getBackground();
-            if (b != null) b.setAlpha(Math.round(255 * v));
+            if (b != null) b.setAlpha(Math.max(0, Math.min(255, Math.round(255f * v))));
         });
         dissolve.start();
         icons.setDescendantFocusability(e ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
@@ -139,13 +139,17 @@ final class ControlBar extends LinearLayout {
         final ViewGroup.LayoutParams lp = icons.getLayoutParams();
         anim = ValueAnimator.ofInt(lp.width, e ? iconsWidth() : 0);
         anim.setDuration(e ? 280 : 200);
-        anim.setInterpolator(AppTile.EASE);
+        anim.setInterpolator(e ? Spring.LIQUID_OPEN : Spring.LIQUID_CLOSE);
         anim.addUpdateListener(a -> {
-            lp.width = (int) a.getAnimatedValue();
+            lp.width = Math.max(0, (int) a.getAnimatedValue());
             icons.setLayoutParams(lp);
         });
         anim.start();
-        icons.animate().alpha(e ? 1f : 0f).setStartDelay(e ? 80 : 0).setDuration(e ? 220 : 120).start();
+        icons.animate().cancel();
+        icons.animate().alpha(e ? 1f : 0f).setStartDelay(e ? 80 : 0).setDuration(e ? 220 : 120)
+                .setInterpolator(e ? Spring.LIQUID_OPEN : Spring.LIQUID_CLOSE)
+                .setUpdateListener(a -> icons.setAlpha(Math.max(0f, Math.min(1f, icons.getAlpha()))))
+                .start();
         if (!e) slideTime(false, 0);
     }
 
