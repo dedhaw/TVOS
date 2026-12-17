@@ -31,6 +31,8 @@ final class WallpaperPicker extends FrameLayout {
         void onWallpaperPickerClosed();
     }
 
+    private static final int THUMB_W = 480, THUMB_H = 270;
+
     private final SharedPreferences prefs;
     private final Host host;
     private final FrameLayout backdrop;
@@ -46,7 +48,7 @@ final class WallpaperPicker extends FrameLayout {
     private View initialFocus;
     private boolean open;
     private boolean released;
-    private int generation;
+    private volatile int generation;
 
     WallpaperPicker(Context context, SharedPreferences prefs, Host host) {
         super(context);
@@ -214,7 +216,6 @@ final class WallpaperPicker extends FrameLayout {
             thumbLp.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(26));
             tile.addView(thumb, thumbLp);
             thumbViews.add(thumb);
-            loadThumb(name, thumb, taskGeneration);
 
             TextView label = text(12, 600, 0xFFFFFFFF);
             label.setText(name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", ""));
@@ -258,33 +259,34 @@ final class WallpaperPicker extends FrameLayout {
             if (i == 0 && !selected.equals(name)) initialFocus = tile;
         }
         cards.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+
+        // Fill in outward from the selected wallpaper, which is what is on screen first.
+        int n = names.size(), start = Math.max(0, names.indexOf(selected));
+        for (int d = 0; d < n; d++) {
+            if (start + d < n) loadThumb(names.get(start + d), thumbViews.get(start + d), taskGeneration);
+            if (d > 0 && start - d >= 0) loadThumb(names.get(start - d), thumbViews.get(start - d), taskGeneration);
+        }
     }
 
     private void loadThumb(String name, ImageView view, int taskGeneration) {
         worker.execute(() -> {
-            Bitmap source = null;
-            Bitmap small = null;
+            // The picker was closed or reopened while this waited: don't decode for nobody.
+            if (generation != taskGeneration) return;
+            final Bitmap result;
             try {
-                source = Scenery.load(getContext(), name);
-                if (source == null) return;
-                small = Bitmap.createScaledBitmap(source, 288, 162, true);
-                if (small != source && !source.isRecycled()) source.recycle();
-                source = null;
-                final Bitmap result = small;
-                small = null;
-                ui.post(() -> {
-                    if (!released && open && generation == taskGeneration && view.isShown()) {
-                        view.setImageBitmap(result);
-                        thumbBitmaps.add(result);
-                    } else if (!result.isRecycled()) {
-                        result.recycle();
-                    }
-                });
-            } catch (RuntimeException ignored) {
-            } finally {
-                recycle(source);
-                recycle(small);
+                result = Scenery.thumb(getContext(), name, THUMB_W, THUMB_H);
+            } catch (RuntimeException e) {
+                return;
             }
+            if (result == null) return;
+            ui.post(() -> {
+                if (!released && open && generation == taskGeneration) {
+                    view.setImageBitmap(result);
+                    thumbBitmaps.add(result);
+                } else {
+                    recycle(result);
+                }
+            });
         });
     }
 
