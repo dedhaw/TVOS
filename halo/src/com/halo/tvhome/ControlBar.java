@@ -114,7 +114,10 @@ final class ControlBar extends LinearLayout {
         if (open) {
             int[] loc = new int[2];
             time.getLocationOnScreen(loc);
-            shift = screenX - (loc[0] - time.getTranslationX());
+            // The icons expand to the right of the time, pushing its layout position left,
+            // so measure against where it will land, not where it sits right now.
+            float growth = iconsWidth() - icons.getLayoutParams().width;
+            shift = screenX - (loc[0] - time.getTranslationX() - growth);
         }
         time.animate().cancel();
         time.animate().translationX(shift).setDuration(open ? 460 : 380).setInterpolator(GLIDE).start();
