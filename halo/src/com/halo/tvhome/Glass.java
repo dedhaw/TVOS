@@ -1,6 +1,7 @@
 package com.halo.tvhome;
 
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -154,6 +155,77 @@ final class Glass {
         s.setEnterFadeDuration(140);
         s.setExitFadeDuration(140);
         return s;
+    }
+
+    /**
+     * Clear glass card for the input dock: the idle body carries only a faint wash of the bar's own
+     * hue, so the bar shows through and the rim, reflection and caustic define the card. Over a
+     * bright bar the wash becomes a deeper shade of that hue to keep white text readable.
+     *
+     * @param barColor average colour of the bar, from {@link #barColor}
+     */
+    static Drawable clearCard(float radiusDp, int barColor) {
+        int r = Color.red(barColor), g = Color.green(barColor), b = Color.blue(barColor);
+        float luma = (0.299f * r + 0.587f * g + 0.114f * b) / 255f;
+        int top, bottom;
+        if (luma < 0.45f) {
+            float k = Math.min(1f, (0.45f - luma) / 0.25f);
+            int max = Math.max(r, Math.max(g, b));
+            int lit = 0xFFFFFF;
+            if (max >= 24) {
+                // Halfway between white and the bar's hue at full brightness.
+                lit = Color.rgb((255 + r * 255 / max) / 2, (255 + g * 255 / max) / 2,
+                        (255 + b * 255 / max) / 2) & 0xFFFFFF;
+            }
+            top = Math.round(0x26 * k) << 24 | lit;
+            bottom = Math.round(0x12 * k) << 24 | lit;
+        } else {
+            float k = Math.min(1f, (luma - 0.45f) / 0.40f);
+            int deep = Color.rgb(Math.round(r * 0.35f), Math.round(g * 0.35f),
+                    Math.round(b * 0.35f)) & 0xFFFFFF;
+            top = Math.round(0xA0 * k) << 24 | deep;
+            bottom = Math.round(0xB0 * k) << 24 | deep;
+        }
+        LiquidGlassDrawable idle = new LiquidGlassDrawable(
+                Ui.dp(radiusDp),
+                top, bottom,
+                0xA6FFFFFF, 0x38FFFFFF, 0x73FFFFFF,
+                true, true);
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[] {android.R.attr.state_focused}, settingsWhite(radiusDp));
+        s.addState(new int[] {}, idle);
+        s.setEnterFadeDuration(140);
+        s.setExitFadeDuration(140);
+        return s;
+    }
+
+    /**
+     * Average colour of a {@link FrostDock} at the given screen rect, including the dock tint.
+     * Reads a sparse grid of pixels; call when the frost or layout changes, never while drawing.
+     */
+    static int barColor(Bitmap frost, int left, int top, int width, int height) {
+        final int cols = 16, rows = 4;
+        int r = 0, g = 0, b = 0;
+        for (int y = 0; y < rows; y++) {
+            int py = top + height * (2 * y + 1) / (2 * rows);
+            py = Math.max(0, Math.min(frost.getHeight() - 1, py));
+            for (int x = 0; x < cols; x++) {
+                int px = left + width * (2 * x + 1) / (2 * cols);
+                int c = frost.getPixel(Math.max(0, Math.min(frost.getWidth() - 1, px)), py);
+                r += Color.red(c);
+                g += Color.green(c);
+                b += Color.blue(c);
+            }
+        }
+        int n = cols * rows;
+        int cl = GlassConfig.clarity();
+        int tint = GlassConfig.lighterMode()
+                ? GlassConfig.dockTintLighter(cl) : GlassConfig.dockTint(cl);
+        float a = Color.alpha(tint) / 255f;
+        return Color.rgb(
+                Math.round(r / (float) n * (1f - a) + Color.red(tint) * a),
+                Math.round(g / (float) n * (1f - a) + Color.green(tint) * a),
+                Math.round(b / (float) n * (1f - a) + Color.blue(tint) * a));
     }
 
     /** Category rail row: transparent idle, layered glass wash when active, crisp white when focused. */

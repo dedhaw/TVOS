@@ -112,6 +112,8 @@ final class InputsController {
     private LinearLayout dockRow;
 
     private Bitmap dockFrost;
+    /** Average colour of the bar behind the cards; dark until the wallpaper frost arrives. */
+    private int barColor = 0xFF000000;
     private Bitmap dockRefracted;
     private int dockRefrW, dockRefrH, dockRefrL, dockRefrT;
     private float dockRefrR;
@@ -1194,8 +1196,25 @@ final class InputsController {
         }
     }
 
+    /** Matches the idle cards to the bar behind them; runs only when the frost or layout changes. */
+    private void retintCards() {
+        if (dockFrost == null || dockFrost.isRecycled()) return;
+        int w = dockGlass.getWidth(), h = dockGlass.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int[] p = new int[2];
+        restingPosition(dockGlass, p);
+        int color = Glass.barColor(dockFrost, p[0], p[1], w, h);
+        if (color == barColor) return;
+        barColor = color;
+        for (CardHolder holder : cards) {
+            holder.card.setBackground(Glass.clearCard(14, barColor));
+            holder.card.jumpDrawablesToCurrentState();
+        }
+    }
+
     private void scheduleDockGlassBake() {
         if (destroyed || dockGlass == null || dockFrost == null || dockFrost.isRecycled()) return;
+        retintCards();
         if (!GlassConfig.refract() || GlassConfig.lighterMode()) return;
         final int w = dockGlass.getWidth();
         final int h = dockGlass.getHeight();
@@ -1309,7 +1328,7 @@ final class InputsController {
             setClipToPadding(false);
             setFocusable(true);
             setClickable(true);
-            setBackground(Glass.button(14, 0xE0161B26));
+            setBackground(Glass.clearCard(14, barColor));
             setElevation(Ui.dp(6));
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override

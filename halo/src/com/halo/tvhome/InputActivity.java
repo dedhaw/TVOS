@@ -68,7 +68,7 @@ public final class InputActivity extends Activity {
 
     private static final ColorStateList CARD_SUB_FG = new ColorStateList(
             new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-            new int[] {0xB3000000, 0x99FFFFFF});
+            new int[] {0xB3000000, 0xCCFFFFFF});
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -122,6 +122,8 @@ public final class InputActivity extends Activity {
     private LinearLayout dockRow;
 
     private Bitmap wallScreen, wallDock;
+    /** Average colour of the bar behind the cards; dark until the wallpaper frost arrives. */
+    private int barColor = 0xFF000000;
     private int lastDockW, lastDockH, lastRightW, lastRightH;
     private final int[] focusLoc = new int[2];
 
@@ -481,7 +483,7 @@ public final class InputActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setGravity(Gravity.CENTER);
             card.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
-            card.setBackground(Glass.settingsCard(14));
+            card.setBackground(Glass.clearCard(14, barColor));
             card.setClipChildren(false);
             card.setClipToPadding(false);
             card.setFocusable(true);
@@ -1106,8 +1108,25 @@ public final class InputActivity extends Activity {
         }
     }
 
+    /** Matches the idle cards to the bar behind them; runs only when the frost or layout changes. */
+    private void retintCards() {
+        if (wallDock == null || wallDock.isRecycled()) return;
+        int w = dockGlass.getWidth(), h = dockGlass.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int[] p = new int[2];
+        restingPosition(dockGlass, p);
+        int color = Glass.barColor(wallDock, p[0], p[1], w, h);
+        if (color == barColor) return;
+        barColor = color;
+        for (CardHolder holder : cards) {
+            holder.card.setBackground(Glass.clearCard(14, barColor));
+            holder.card.jumpDrawablesToCurrentState();
+        }
+    }
+
     private void scheduleGlassBake() {
         if (destroyed || wallScreen == null || wallScreen.isRecycled()) return;
+        retintCards();
         final int gen = glassGen.incrementAndGet();
 
         final int dockW = dockGlass.getWidth(), dockH = dockGlass.getHeight();
