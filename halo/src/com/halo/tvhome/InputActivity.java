@@ -490,7 +490,9 @@ public final class InputActivity extends Activity {
             card.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View v, Outline o) {
+                    // A shadow beneath translucent idle glass shows through as a dark inner box.
                     o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), cardRadius);
+                    o.setAlpha(v.isFocused() ? 1f : 0f);
                 }
             });
 
@@ -537,7 +539,10 @@ public final class InputActivity extends Activity {
             CardHolder holder = new CardHolder(card, dot, sub, entry);
             cards.add(holder);
 
-            Glass.interactive(card, 1.12f, true, (v, f) -> onCardFocusChanged(index, f));
+            Glass.interactive(card, 1.12f, true, (v, f) -> {
+                v.invalidateOutline();
+                onCardFocusChanged(index, f);
+            });
             card.setOnClickListener(v -> onCardClicked(index));
 
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cardW, cardH);

@@ -1314,7 +1314,10 @@ final class InputsController {
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View v, Outline o) {
+                    // Idle glass is translucent, so a shadow beneath it shows through as a dark
+                    // inner box. Fade the shadow in with the opaque focus fill instead.
                     o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
+                    o.setAlpha(Math.max(0f, Math.min(1f, glow)));
                 }
             });
 
@@ -1368,6 +1371,7 @@ final class InputsController {
             glowAnim.setInterpolator(AppTile.EASE);
             glowAnim.addUpdateListener(a -> {
                 glow = (float) a.getAnimatedValue();
+                invalidateOutline();
                 int fg = blendColor(FG_IDLE, FG_FOCUSED, glow);
                 icon.setImageTintList(ColorStateList.valueOf(fg));
                 label.setTextColor(fg);
