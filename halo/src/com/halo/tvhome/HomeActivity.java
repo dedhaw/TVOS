@@ -1281,6 +1281,12 @@ public class HomeActivity extends Activity
         List<String> pool = new ArrayList<>();
         for (java.io.File f : Scenery.photos(this)) pool.add("Photo: " + f.getName());
         if (pool.size() < 2) pool = Scenery.all(this);
+        if (pool.isEmpty()) {
+            prefs.edit().putString("wallpaper", Scenery.DEFAULT_WALLPAPER)
+                    .putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
+            applyWallpaperAsync(Scenery.DEFAULT_WALLPAPER);
+            return;
+        }
         String cur = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
         String next = pool.get((pool.indexOf(cur) + 1) % pool.size());
         prefs.edit().putString("wallpaper", next).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
