@@ -19,9 +19,15 @@ final class Scenery {
     static List<String> all(Context c) {
         List<String> out = new ArrayList<>();
         if (c == null) return out;
-        for (File f : videos(c)) out.add("Video: " + f.getName());
         for (File f : photos(c)) out.add("Photo: " + f.getName());
+        for (File f : videos(c)) out.add("Video: " + f.getName());
         return out;
+    }
+
+    static String resolveName(Context c, String name) {
+        List<String> available = all(c);
+        if (name != null && available.contains(name)) return name;
+        return available.isEmpty() ? DEFAULT_WALLPAPER : available.get(0);
     }
 
     static File[] videos(Context c) {
@@ -55,12 +61,13 @@ final class Scenery {
     }
 
     static Bitmap load(Context c, String name) {
-        if (name != null && name.startsWith("Video: ")) {
-            Bitmap b = videoFrame(c, name);
+        String resolved = resolveName(c, name);
+        if (resolved.startsWith("Video: ")) {
+            Bitmap b = videoFrame(c, resolved);
             return b != null ? b : defaultWallpaper();
         }
-        if (name != null && name.startsWith("Photo: ")) {
-            Bitmap b = photo(c, name.substring(7));
+        if (resolved.startsWith("Photo: ")) {
+            Bitmap b = photo(c, resolved.substring(7));
             if (b != null) return b;
         }
         // Empty names and selections whose files were deleted use the minimal fallback.

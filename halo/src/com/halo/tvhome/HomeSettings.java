@@ -573,7 +573,14 @@ final class HomeSettings extends FrameLayout {
 
     private void wallpaperRows() {
         List<String> names = Scenery.all(getContext());
-        String current = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
+        String current = Scenery.resolveName(getContext(), prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        if (names.isEmpty()) {
+            TextView empty = text(12, 500, 0xB3FFFFFF);
+            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
+            empty.setPadding(Ui.dp(14), Ui.dp(14), Ui.dp(14), Ui.dp(14));
+            paneCards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
         GridLayout grid = new GridLayout(getContext());
         grid.setColumnCount(3);
         grid.setUseDefaultMargins(false);

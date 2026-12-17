@@ -1034,8 +1034,17 @@ public class HomeActivity extends Activity
     }
 
     private void applyWallpaper(String name) {
+        name = resolveWallpaperName(name);
         Bitmap[] set = buildWallpaper(name);
         showWallpaper(set, Scenery.videoFile(this, name), false);
+    }
+
+    private String resolveWallpaperName(String name) {
+        String resolved = Scenery.resolveName(this, name);
+        if (name == null || !name.equals(resolved)) {
+            prefs.edit().putString("wallpaper", resolved).apply();
+        }
+        return resolved;
     }
 
     /**
@@ -1234,9 +1243,10 @@ public class HomeActivity extends Activity
 
     /** Builds off the main thread, then crossfades in. */
     private void applyWallpaperAsync(String name) {
+        final String resolved = resolveWallpaperName(name);
         runWorker(() -> {
-            Bitmap[] set = buildWallpaper(name);
-            File video = Scenery.videoFile(this, name);
+            Bitmap[] set = buildWallpaper(resolved);
+            File video = Scenery.videoFile(this, resolved);
             ui.post(() -> showWallpaper(set, video, true));
         });
     }
@@ -2112,9 +2122,11 @@ public class HomeActivity extends Activity
         }
     }
 
-    /** "Photo: Big Sur Horizon.jpg" or "Video: Lagoon.mp4" reads as "Big Sur Horizon" / "Lagoon". */
+    /** Strips the media type and extension from the selected local wallpaper name. */
     private String prettyWallpaper() {
-        return prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER).replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
+        String name = Scenery.resolveName(this, prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        if (name.isEmpty()) return "No wallpaper";
+        return name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
     }
 
     /** Now playing: track, transport and volume, laid out as even tile rows. */

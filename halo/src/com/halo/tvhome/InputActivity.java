@@ -1022,7 +1022,8 @@ public final class InputActivity extends Activity {
     // ---- Wallpaper & Liquid Glass loading -------------------------------------------------
 
     private void loadBackdropAndGlass() {
-        final String wallName = prefs.getString("wallpaper", "Coast");
+        final String wallName = Scenery.resolveName(this,
+                prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         final DisplayMetrics dm = getResources().getDisplayMetrics();
 
         worker.execute(() -> {
