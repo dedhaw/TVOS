@@ -1358,7 +1358,7 @@ final class InputsController {
         protected void onSizeChanged(int w, int h, int ow, int oh) {
             if (w <= 0 || h <= 0) return;
             idleFill.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[] {0x70161B26, 0x8810141E}, null, Shader.TileMode.CLAMP));
+                    new int[] {0xE0161B26, 0xEE10141E}, null, Shader.TileMode.CLAMP));
             idleSheen.setShader(new LinearGradient(0, 0, 0, h,
                     new int[] {0x24FFFFFF, 0x00FFFFFF, 0x00FFFFFF},
                     new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
