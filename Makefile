@@ -43,6 +43,7 @@ deploy: build connect
 	$(ADB) push halo/fonts/InterVariable.ttf /sdcard/Android/data/$(PKG)/files/fonts/
 	$(ADB) shell dumpsys deviceidle whitelist +$(PKG)
 	$(ADB) shell appops set $(PKG) AUTO_START allow >/dev/null 2>&1 || true
+	$(ADB) shell appops set $(PKG) REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
 	$(ADB) shell appops write-settings >/dev/null 2>&1 || true
 	$(ADB) shell cmd notification allow_listener $(PKG)/$(PKG).MediaListener
 	$(ADB) shell settings put system sound_effects_enabled 0

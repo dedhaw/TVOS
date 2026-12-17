@@ -56,6 +56,7 @@ final class HomeSettings extends FrameLayout {
         void onClockFormatChanged();
         void onWeatherSettingsChanged(boolean refetch);
         void onAppsChanged();
+        void openAppStore();
         void onProfileNameChanged();
         void onRestartHome();
         void onResetAllSettings();
@@ -106,6 +107,7 @@ final class HomeSettings extends FrameLayout {
     private int category = CAT_LOOK;
     private boolean reordering = false;
     private int reorderIndex = -1;
+    private int appsRowOffset = 0;
     private final List<AppEntry> apps = new ArrayList<>();
     private boolean inlineMode = false;
     private Runnable statusReset;
@@ -831,7 +833,21 @@ final class HomeSettings extends FrameLayout {
     // ---- Apps ----------------------------------------------------------------------------
 
     private void buildApps() {
+        sectionHeader("App Store & Icons");
+        valueRow("Halo App Store", "Search Aptoide TV, F-Droid, GitHub & Wi-Fi Drop", "Open", () -> {
+            close();
+            host.openAppStore();
+        });
+        valueRow("Auto-Enhance Low-Res Icons", "Fetch high-res Apple artwork for blurry icons", "Run",
+                this::autoEnhanceIcons);
+        valueRow("Reset All Custom Icons", "Restore default APK artwork for every app", "Reset", () -> {
+            repo.clearAllCustomIcons();
+            host.onAppsChanged();
+            rebuildPane();
+            status("All custom icons cleared");
+        });
         sectionHeader("All apps");
+        appsRowOffset = paneRows.size();
         java.util.Set<String> hidden = repo.hidden();
         apps.clear();
         apps.addAll(repo.loadAll());
@@ -891,14 +907,17 @@ final class HomeSettings extends FrameLayout {
         reordering = true;
         reorderIndex = idx;
         footer.setText("Up / Down to move   ·   OK or Back when done");
+        int targetRow = appsRowOffset + idx;
         for (int i = 0; i < paneRows.size(); i++) {
             View v = paneRows.get(i);
             if (v instanceof LinearLayout) {
-                v.setAlpha(i == idx ? 1f : 0.55f);
+                v.setAlpha(i == targetRow ? 1f : 0.55f);
             }
         }
-        View row = paneRows.get(idx);
-        if (row != null) row.requestFocus();
+        if (targetRow >= 0 && targetRow < paneRows.size()) {
+            View row = paneRows.get(targetRow);
+            if (row != null) row.requestFocus();
+        }
     }
 
     private void moveReorder(int delta) {
@@ -914,8 +933,9 @@ final class HomeSettings extends FrameLayout {
         rebuildPane();
         // Keep focus on the reordered row
         post(() -> {
-            if (reorderIndex >= 0 && reorderIndex < paneRows.size()) {
-                paneRows.get(reorderIndex).requestFocus();
+            int rowIdx = appsRowOffset + reorderIndex;
+            if (reorderIndex >= 0 && rowIdx < paneRows.size()) {
+                paneRows.get(rowIdx).requestFocus();
             }
         });
     }
@@ -926,6 +946,47 @@ final class HomeSettings extends FrameLayout {
         footer.setText("OK to change   ·   Back to go back");
         for (View v : paneRows) v.setAlpha(1f);
         rebuildPane();
+    }
+
+    private void autoEnhanceIcons() {
+        List<AppEntry> targets = new ArrayList<>();
+        for (AppEntry e : apps) {
+            if (AppRepo.SETTINGS_PKG.equals(e.pkg) || AppRepo.STORE_PKG.equals(e.pkg)) continue;
+            if (repo.isLowResSource(e.pkg)) targets.add(e);
+        }
+        if (targets.isEmpty()) {
+            status("All app icons are already high-res");
+            return;
+        }
+        status("Enhancing " + targets.size() + " low-res icon" + (targets.size() == 1 ? "" : "s") + "…");
+        worker.execute(() -> {
+            int upgraded = 0;
+            for (int i = 0; i < targets.size(); i++) {
+                AppEntry e = targets.get(i);
+                final int idx = i + 1;
+                ui.post(() -> status("Enhancing " + idx + "/" + targets.size() + ": " + e.label));
+                try {
+                    String q = IconFetcher.normalizeQuery(e.pkg, e.label);
+                    List<IconFetcher.Result> res = IconFetcher.search(q);
+                    if (!res.isEmpty()) {
+                        android.graphics.Bitmap bmp = IconFetcher.download(res.get(0).artUrl);
+                        if (bmp != null) {
+                            boolean ok = repo.saveCustomIcon(e.pkg, bmp, Art.STYLE_AUTO);
+                            bmp.recycle();
+                            if (ok) upgraded++;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            final int total = upgraded;
+            ui.post(() -> {
+                if (total > 0) host.onAppsChanged();
+                rebuildPane();
+                status(total > 0 ? ("Enhanced " + total + " icon" + (total == 1 ? "" : "s"))
+                        : "No matching high-res artwork found");
+            });
+        });
     }
 
     // ---- Sound & Motion --------------------------------------------------------------------

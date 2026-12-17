@@ -88,6 +88,8 @@ public class HomeActivity extends Activity
     private AppMenu appMenu;
     private WeatherPanel weatherPanel;
     private HomeSettings homeSettings;
+    private AppStoreOverlay appStore;
+    private IconPicker iconPicker;
     private InputsController inputs;
     private boolean inputsActive, inputsFullscreen, inputsLive;
     /** Package last opened from Halo: Android protects it as the "previous" app. */
@@ -98,6 +100,13 @@ public class HomeActivity extends Activity
     private AppTile focused, moving;
     private View sidebarReturn;
     private boolean dirty;
+    private long ownLaunchAt;
+    private int revealGen;
+    private boolean awaitingReveal;
+    private boolean revealAnimStaged;
+    private boolean pendingReturnAnim;
+    private android.view.ViewTreeObserver.OnDrawListener pendingRevealDraw;
+    private Runnable pendingRevealFallback;
     private final int[] focusLoc = new int[2];
     private final int[] pillLoc = new int[2];
     private android.view.ViewTreeObserver.OnGlobalFocusChangeListener decorFocusListener;
@@ -150,6 +159,7 @@ public class HomeActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        clearPendingReveal();
         glassGen.incrementAndGet();
         ui.removeCallbacksAndMessages(null);
         pendingCrossfade = null;
@@ -169,6 +179,8 @@ public class HomeActivity extends Activity
         unregisterReceiver(packages);
         unregisterReceiver(ticks);
         if (fx != null) fx.release();
+        if (appStore != null) appStore.release();
+        if (iconPicker != null) iconPicker.stopServer();
         if (videoBg != null) videoBg.pause();
         if (inputs != null) inputs.onDestroy();
         if (grid != null && grid.dock != null) {
@@ -246,9 +258,13 @@ public class HomeActivity extends Activity
         }
         if (dirty) reload();
         syncVideo();
+        ensureBackdropVisible();
+        boolean animate = pendingReturnAnim || Guard.isCovering();
+        pendingReturnAnim = false;
+        scheduleHomeReveal(animate);
         if (root != null) {
             root.postOnAnimation(() -> {
-                if (inFront) Guard.shown();
+                if (inFront && !anyOverlayOpen() && getCurrentFocus() == null) focusFirst();
             });
         }
     }
@@ -256,8 +272,40 @@ public class HomeActivity extends Activity
     @Override
     protected void onPause() {
         inFront = false;
+        revealGen++;
+        awaitingReveal = false;
+        clearPendingReveal();
+        if (revealAnimStaged) restoreStagedReturnViews();
         if (videoBg != null) videoBg.pause();
+        if (appStore != null) appStore.stopServer();
+        if (iconPicker != null) iconPicker.stopServer();
         super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && awaitingReveal && inFront && root != null) {
+            final int gen = revealGen;
+            root.postOnAnimation(() -> {
+                if (gen == revealGen && inFront) commitHomeReveal(gen);
+            });
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        long dt = android.os.SystemClock.uptimeMillis() - ownLaunchAt;
+        if (dt > 700L && !Guard.isPaused()) {
+            Guard.preCover();
+        }
+    }
+
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        ownLaunchAt = android.os.SystemClock.uptimeMillis();
+        super.startActivityForResult(intent, requestCode, options);
     }
 
     @Override
@@ -270,15 +318,10 @@ public class HomeActivity extends Activity
     }
 
     @Override
-    public void onEnterAnimationComplete() {
-        super.onEnterAnimationComplete();
-        if (inFront) Guard.shown();
-    }
-
-    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        boolean hadOverlay = (inputs != null && inputs.isActive()) || anyOverlayOpen() || moving != null || currentRow > 0;
         // Home pressed while already home: close everything and go back to the top, like tvOS.
         if (inputs != null && inputs.isActive()) {
             restoreHomeFromInputsImmediate();
@@ -290,13 +333,163 @@ public class HomeActivity extends Activity
         dropdown.hide();
         sidebar.close();
         homeSettings.close();
+        if (appStore != null) appStore.close();
+        if (iconPicker != null) iconPicker.close();
         if (moving != null) endMove();
         setMainFocus(true);
         focusFirst();
-        if (root != null) {
-            root.postOnAnimation(() -> {
-                if (inFront) Guard.shown();
+        ensureBackdropVisible();
+        boolean animate = Guard.isCovering() || hadOverlay;
+        if (inFront) {
+            scheduleHomeReveal(animate);
+        } else {
+            pendingReturnAnim = animate;
+        }
+    }
+
+    private void ensureBackdropVisible() {
+        if (inputsActive && inputsLive) return;
+        if (bgSharp != null) bgSharp.animate().cancel();
+        if (bgArt != null) bgArt.animate().cancel();
+        if (artKey != null && bgArt != null && bgArt.getDrawable() != null) {
+            bgArt.setVisibility(View.VISIBLE);
+            bgArt.setAlpha(1f);
+        } else if (bgSharp != null) {
+            bgSharp.setVisibility(View.VISIBLE);
+            bgSharp.setAlpha(1f);
+        }
+        if (bgFrost != null && !inputsActive) {
+            bgFrost.animate().cancel();
+            bgFrost.setAlpha(currentRow > 0 ? 1f : 0f);
+        }
+    }
+
+    private void clearPendingRevealDraw() {
+        if (pendingRevealDraw != null) {
+            if (root != null) {
+                android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    vto.removeOnDrawListener(pendingRevealDraw);
+                }
+            }
+            pendingRevealDraw = null;
+        }
+    }
+
+    private void clearPendingReveal() {
+        clearPendingRevealDraw();
+        if (pendingRevealFallback != null) {
+            ui.removeCallbacks(pendingRevealFallback);
+            pendingRevealFallback = null;
+        }
+    }
+
+    private void restoreStagedReturnViews() {
+        if (content != null) content.animate().cancel();
+        if (topLeftRow != null) topLeftRow.animate().cancel();
+        if (controlBar != null) controlBar.animate().cancel();
+        if (!inputsActive) {
+            if (content != null) {
+                content.setScaleX(1f);
+                content.setScaleY(1f);
+                content.setAlpha(1f);
+                content.setTranslationY(contentRestY());
+            }
+            float topA = currentRow <= 0 ? 1f : 0f;
+            float topY = currentRow <= 0 ? 0f : -Ui.dp(12);
+            if (topLeftRow != null) {
+                topLeftRow.setAlpha(topA);
+                topLeftRow.setTranslationY(topY);
+            }
+            if (controlBar != null) {
+                controlBar.setAlpha(topA);
+                controlBar.setTranslationY(topY);
+            }
+        }
+        revealAnimStaged = false;
+    }
+
+    private void stageHomeReturnAnim() {
+        if (root == null || content == null || inputsActive) return;
+        ensureBackdropVisible();
+        content.animate().cancel();
+        if (root.getWidth() > 0 && root.getHeight() > 0) {
+            content.setPivotX(root.getWidth() * 0.5f);
+            content.setPivotY(root.getHeight() * 0.52f);
+        }
+        content.setVisibility(View.VISIBLE);
+        content.setScaleX(0.95f);
+        content.setScaleY(0.95f);
+        content.setAlpha(0f);
+        content.setTranslationY(contentRestY() + Ui.dp(12));
+        if (currentRow <= 0) {
+            if (topLeftRow != null) {
+                topLeftRow.animate().cancel();
+                topLeftRow.setAlpha(0f);
+                topLeftRow.setTranslationY(-Ui.dp(8));
+            }
+            if (controlBar != null) {
+                controlBar.animate().cancel();
+                controlBar.setAlpha(0f);
+                controlBar.setTranslationY(-Ui.dp(8));
+            }
+        }
+        revealAnimStaged = true;
+    }
+
+    private void scheduleHomeReveal(boolean animate) {
+        clearPendingReveal();
+        final int gen = ++revealGen;
+        awaitingReveal = true;
+        if (animate && !revealAnimStaged) stageHomeReturnAnim();
+        if (root == null) {
+            commitHomeReveal(gen);
+            return;
+        }
+        pendingRevealDraw = () -> {
+            if (gen != revealGen) return;
+            root.post(() -> {
+                if (gen != revealGen) return;
+                clearPendingRevealDraw();
+                root.postOnAnimation(() -> {
+                    if (gen == revealGen && inFront && hasWindowFocus()) commitHomeReveal(gen);
+                });
             });
+        };
+        root.getViewTreeObserver().addOnDrawListener(pendingRevealDraw);
+        pendingRevealFallback = () -> {
+            if (gen == revealGen && inFront) commitHomeReveal(gen);
+        };
+        ui.postDelayed(pendingRevealFallback, 160L);
+        root.invalidate();
+    }
+
+    private void commitHomeReveal(int gen) {
+        if (gen != revealGen || !awaitingReveal) return;
+        awaitingReveal = false;
+        clearPendingReveal();
+        Guard.shown();
+        if (revealAnimStaged) {
+            revealAnimStaged = false;
+            if (!inputsActive) {
+                if (content != null) {
+                    content.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(contentRestY())
+                            .setDuration(300).setInterpolator(Spring.PANEL)
+                            .setUpdateListener(a -> {
+                                if (grid != null && grid.dock != null) grid.dock.invalidate();
+                            }).start();
+                }
+                if (currentRow <= 0) {
+                    if (topLeftRow != null) {
+                        topLeftRow.animate().alpha(1f).translationY(0f)
+                                .setDuration(260).setInterpolator(Spring.PANEL).start();
+                    }
+                    if (controlBar != null) {
+                        controlBar.animate().alpha(1f).translationY(0f)
+                                .setDuration(260).setInterpolator(Spring.PANEL).start();
+                    }
+                }
+            }
         }
     }
 
@@ -446,6 +639,7 @@ public class HomeActivity extends Activity
         root.addView(weatherPanel, match());
         homeSettings = new HomeSettings(this, new HomeSettings.Host() {
             @Override public void onSettingsClosed() {
+                if (appStore != null && appStore.isOpen()) return;
                 setMainFocus(true);
                 focusFirst();
             }
@@ -471,6 +665,9 @@ public class HomeActivity extends Activity
             @Override public void onAppsChanged() {
                 reload();
             }
+            @Override public void openAppStore() {
+                HomeActivity.this.openAppStore();
+            }
             @Override public void onProfileNameChanged() {
                 controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
             }
@@ -483,6 +680,31 @@ public class HomeActivity extends Activity
             }
         }, repo, fx, prefs);
         root.addView(homeSettings, match());
+
+        appStore = new AppStoreOverlay(this, new AppStoreOverlay.Host() {
+            @Override public void onAppStoreClosed() {
+                setMainFocus(true);
+                if (focused != null && focused.getParent() != null) focused.requestFocus();
+                else focusFirst();
+            }
+            @Override public void onAppsChanged() {
+                reload();
+            }
+        }, repo);
+        root.addView(appStore, match());
+
+        iconPicker = new IconPicker(this, new IconPicker.Host() {
+            @Override public void onIconPickerClosed() {
+                setMainFocus(true);
+                if (focused != null && focused.getParent() != null) focused.requestFocus();
+                else focusFirst();
+            }
+            @Override public void onIconChanged(String pkg) {
+                repo.forget(pkg);
+                reload();
+            }
+        }, repo);
+        root.addView(iconPicker, match());
 
         rootFocusListener = (oldV, newV) -> {
             boolean inBar = newV != null && (isInside(newV, controlBar) || dropdown.isOpen());
@@ -1152,6 +1374,10 @@ public class HomeActivity extends Activity
 
     @Override
     public void launchApp(AppEntry e) {
+        if (AppRepo.STORE_PKG.equals(e.pkg)) {
+            openAppStore();
+            return;
+        }
         lastLaunched = e.pkg;
         if ("com.amazon.tv.launcher".equals(e.pkg)) Guard.pause();
         Intent intent = e.intent;
@@ -1210,6 +1436,8 @@ public class HomeActivity extends Activity
     private boolean anyOverlayOpen() {
         return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen()
                 || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen()
+                || (appStore != null && appStore.isOpen())
+                || (iconPicker != null && iconPicker.isOpen())
                 || (inputs != null && inputs.isActive());
     }
 
@@ -1229,6 +1457,8 @@ public class HomeActivity extends Activity
         dropdown.hide();
         sidebar.close();
         homeSettings.close();
+        if (appStore != null) appStore.close();
+        if (iconPicker != null) iconPicker.close();
         if (moving != null) endMove();
         inputs.open();
     }
@@ -1255,6 +1485,8 @@ public class HomeActivity extends Activity
         if (grid != null && grid.dock != null) grid.dock.setScrolling(false);
         bgFrost.setAlpha(0f);
         content.setVisibility(View.VISIBLE);
+        content.setScaleX(1f);
+        content.setScaleY(1f);
         content.setAlpha(1f);
         content.setTranslationY(0f);
         topLeftRow.setVisibility(View.VISIBLE);
@@ -1333,7 +1565,7 @@ public class HomeActivity extends Activity
             controlBar.animate().cancel();
 
             content.setVisibility(View.VISIBLE);
-            content.animate().alpha(1f).translationY(contentRestY())
+            content.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(contentRestY())
                     .setDuration(360).setInterpolator(Spring.PANEL).start();
             topLeftRow.setVisibility(View.VISIBLE);
             topLeftRow.animate().alpha(currentRow > 0 ? 0f : 1f).translationY(currentRow > 0 ? -Ui.dp(12) : 0f)
@@ -1498,6 +1730,40 @@ public class HomeActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (iconPicker != null && iconPicker.isOpen()) {
+            if (iconPicker.handleKeyEvent(e)) return true;
+            int dir = direction(e.getKeyCode());
+            if (dir != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, iconPicker)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, iconPicker)) next.requestFocus();
+                    } else {
+                        iconPicker.focusDefault();
+                    }
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
+        if (appStore != null && appStore.isOpen()) {
+            if (appStore.handleKeyEvent(e)) return true;
+            int dir = direction(e.getKeyCode());
+            if (dir != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, appStore)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, appStore)) next.requestFocus();
+                    } else {
+                        appStore.focusDefault();
+                    }
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
         if (homeSettings.isOpen()) {
             if (homeSettings.handleKeyEvent(e)) return true;
             int code = e.getKeyCode();
@@ -1658,7 +1924,9 @@ public class HomeActivity extends Activity
 
     @Override
     public void onBackPressed() {
-        if (homeSettings.isOpen()) homeSettings.close();
+        if (iconPicker != null && iconPicker.isOpen()) iconPicker.close();
+        else if (appStore != null && appStore.isOpen()) appStore.close();
+        else if (homeSettings.isOpen()) homeSettings.close();
         else if (inputs != null && inputs.isActive()) inputs.exitAnimated();
         else if (weatherPanel.isOpen()) weatherPanel.hide();
         else if (appMenu.isOpen()) appMenu.hide();
@@ -1732,6 +2000,7 @@ public class HomeActivity extends Activity
 
     @Override
     public void onSidebarClosed() {
+        if (anyOverlayOpen()) return;
         setMainFocus(true);
         if (sidebarReturn != null && sidebarReturn.isShown()) sidebarReturn.requestFocus(); else focusFirst();
     }
@@ -1739,6 +2008,17 @@ public class HomeActivity extends Activity
     @Override
     public void showHomeScreenSettings() {
         openHomeSettings();
+    }
+
+    @Override
+    public void openAppStore() {
+        setMainFocus(false);
+        appStore.open(snapshotBlurred());
+    }
+
+    private void openIconPicker(AppEntry e) {
+        setMainFocus(false);
+        iconPicker.open(e, snapshotBlurred());
     }
 
     private void openHomeSettings() {
@@ -2002,20 +2282,24 @@ public class HomeActivity extends Activity
         boolean system = isSystem(e.pkg);
         List<AppMenu.Item> items = new ArrayList<>();
         items.add(new AppMenu.Item("Move", R.drawable.ic_move, false, () -> startMove(t)));
+        items.add(new AppMenu.Item("Customize Icon", R.drawable.ic_brush, false, () -> openIconPicker(e)));
         items.add(new AppMenu.Item("Close App", R.drawable.ic_close, false, () -> closeApp(e)));
         items.add(new AppMenu.Item("Hide from Home Screen", R.drawable.ic_hide, false, () -> {
             repo.setHidden(e.key, true);
             focused = null;
             reload();
         }));
-        items.add(new AppMenu.Item("App Info", R.drawable.ic_info, false, () -> Actions.start(this,
-                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", e.pkg, null)))));
-        if (!system) {
+        if (!AppRepo.STORE_PKG.equals(e.pkg)) {
+            items.add(new AppMenu.Item("App Info", R.drawable.ic_info, false, () -> Actions.start(this,
+                    new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", e.pkg, null)))));
+        }
+        if (!system && !AppRepo.STORE_PKG.equals(e.pkg)) {
             items.add(new AppMenu.Item("Delete App", R.drawable.ic_trash, true, () -> Actions.start(this,
                     new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", e.pkg, null)))));
         }
         setMainFocus(false);
         appMenu.show(t, e.label, items, snapshotBlurred(), () -> {
+            if (iconPicker != null && iconPicker.isOpen()) return;
             setMainFocus(true);
             if (moving == null && t.getParent() != null) t.requestFocus();
         });

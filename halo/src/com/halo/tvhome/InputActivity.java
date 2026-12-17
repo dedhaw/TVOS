@@ -787,6 +787,14 @@ public final class InputActivity extends Activity {
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!isFinishing() && !Guard.isPaused()) {
+            Guard.preCover();
+        }
+    }
+
+    @Override
     @SuppressWarnings("deprecation")
     protected void onStop() {
         cancelPreviewTune();
