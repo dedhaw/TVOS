@@ -93,6 +93,7 @@ public class HomeActivity extends Activity
     private AppMenu appMenu;
     private WeatherPanel weatherPanel;
     private HomeSettings homeSettings;
+    private WallpaperPicker wallpaperPicker;
     private AppStoreOverlay appStore;
     private IconPicker iconPicker;
     private InputsController inputs;
@@ -188,6 +189,7 @@ public class HomeActivity extends Activity
         unregisterReceiver(ticks);
         if (fx != null) fx.release();
         if (appStore != null) appStore.release();
+        if (wallpaperPicker != null) wallpaperPicker.release();
         if (iconPicker != null) iconPicker.stopServer();
         if (videoBg != null) videoBg.pause();
         if (inputs != null) inputs.onDestroy();
@@ -355,6 +357,7 @@ public class HomeActivity extends Activity
         dropdown.hide();
         sidebar.close();
         homeSettings.close();
+        if (wallpaperPicker != null) wallpaperPicker.close();
         if (appStore != null) appStore.close();
         if (iconPicker != null) iconPicker.close();
         if (moving != null) endMove();
@@ -673,6 +676,9 @@ public class HomeActivity extends Activity
             @Override public void onWallpaperSelected(String name) {
                 applyWallpaperAsync(name);
             }
+            @Override public void openWallpaperPicker() {
+                HomeActivity.this.openWallpaperPicker();
+            }
             @Override public void onRotationChanged() {
                 scheduleRotation();
             }
@@ -700,6 +706,23 @@ public class HomeActivity extends Activity
             }
         }, repo, fx, prefs);
         root.addView(homeSettings, match());
+
+        wallpaperPicker = new WallpaperPicker(this, prefs, new WallpaperPicker.Host() {
+            @Override public void onWallpaperSelected(String name) {
+                applyWallpaperAsync(name);
+            }
+            @Override public void onWallpaperPickerClosed() {
+                if (homeSettings.isOpen()) {
+                    homeSettings.updateWallpaperSummary();
+                    homeSettings.focusWallpaperRow();
+                } else {
+                    setMainFocus(true);
+                    if (focused != null && focused.getParent() != null) focused.requestFocus();
+                    else focusFirst();
+                }
+            }
+        });
+        root.addView(wallpaperPicker, match());
 
         appStore = new AppStoreOverlay(this, new AppStoreOverlay.Host() {
             @Override public void onAppStoreClosed() {
@@ -1494,6 +1517,7 @@ public class HomeActivity extends Activity
     private boolean anyOverlayOpen() {
         return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen()
                 || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen()
+                || (wallpaperPicker != null && wallpaperPicker.isOpen())
                 || (appStore != null && appStore.isOpen())
                 || (iconPicker != null && iconPicker.isOpen())
                 || (inputs != null && inputs.isActive());
@@ -1788,6 +1812,23 @@ public class HomeActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
+            if (wallpaperPicker.handleKeyEvent(e)) return true;
+            int dir = direction(e.getKeyCode());
+            if (dir != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, wallpaperPicker)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, wallpaperPicker)) next.requestFocus();
+                    } else {
+                        wallpaperPicker.focusDefault();
+                    }
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
         if (iconPicker != null && iconPicker.isOpen()) {
             if (iconPicker.handleKeyEvent(e)) return true;
             int dir = direction(e.getKeyCode());
@@ -1982,7 +2023,8 @@ public class HomeActivity extends Activity
 
     @Override
     public void onBackPressed() {
-        if (iconPicker != null && iconPicker.isOpen()) iconPicker.close();
+        if (wallpaperPicker != null && wallpaperPicker.isOpen()) wallpaperPicker.close();
+        else if (iconPicker != null && iconPicker.isOpen()) iconPicker.close();
         else if (appStore != null && appStore.isOpen()) appStore.close();
         else if (homeSettings.isOpen()) homeSettings.close();
         else if (inputs != null && inputs.isActive()) inputs.exitAnimated();
@@ -2154,7 +2196,7 @@ public class HomeActivity extends Activity
 
     private void openWallpaperPicker() {
         setMainFocus(false);
-        homeSettings.openWallpaperPicker(snapshotBlurred());
+        wallpaperPicker.open(snapshotBlurred());
     }
 
     // ---- Control Center ------------------------------------------------------------------

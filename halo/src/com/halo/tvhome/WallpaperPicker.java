@@ -1,0 +1,326 @@
+package com.halo.tvhome;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Full-screen local still and video wallpaper picker. */
+final class WallpaperPicker extends FrameLayout {
+    interface Host {
+        void onWallpaperSelected(String name);
+        void onWallpaperPickerClosed();
+    }
+
+    private final SharedPreferences prefs;
+    private final Host host;
+    private final FrameLayout backdrop;
+    private final LinearLayout content;
+    private final ScrollView scroller;
+    private final LinearLayout cards;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<ImageView> thumbViews = new ArrayList<>();
+    private final List<Bitmap> thumbBitmaps = new ArrayList<>();
+
+    private Bitmap behind;
+    private View initialFocus;
+    private boolean open;
+    private boolean released;
+    private int generation;
+
+    WallpaperPicker(Context context, SharedPreferences prefs, Host host) {
+        super(context);
+        this.prefs = prefs;
+        this.host = host;
+        setVisibility(GONE);
+        setClickable(true);
+        setFocusable(true);
+        setClipChildren(false);
+
+        backdrop = new FrameLayout(context);
+        backdrop.setBackgroundColor(0xE80A0C14);
+        backdrop.setClipChildren(false);
+        backdrop.setClipToPadding(false);
+        addView(backdrop, new LayoutParams(-1, -1));
+
+        content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(34), Ui.dp(24), Ui.dp(34), Ui.dp(28));
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        backdrop.addView(content, new LayoutParams(-1, -1));
+
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        content.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView title = text(24, 700, 0xFFFFFFFF);
+        title.setText("Wallpaper");
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView close = text(13, 600, 0xFFFFFFFF);
+        close.setText("Back");
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(Ui.dp(20), Ui.dp(10), Ui.dp(20), Ui.dp(10));
+        close.setFocusable(true);
+        close.setClickable(true);
+        close.setBackground(Glass.settingsCard(18));
+        close.setOnClickListener(v -> close());
+        Glass.interactive(close, 1.03f, true, null);
+        header.addView(close, new LinearLayout.LayoutParams(-2, -2));
+
+        scroller = new ScrollView(context);
+        scroller.setFillViewport(true);
+        scroller.setClipToPadding(false);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        scrollLp.topMargin = Ui.dp(18);
+        content.addView(scroller, scrollLp);
+
+        cards = new LinearLayout(context);
+        cards.setOrientation(LinearLayout.VERTICAL);
+        cards.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(14));
+        cards.setClipChildren(false);
+        cards.setClipToPadding(false);
+        scroller.addView(cards, new ScrollView.LayoutParams(-1, -2));
+        initialFocus = close;
+    }
+
+    boolean isOpen() {
+        return open;
+    }
+
+    void open(Bitmap snapshot) {
+        if (released) return;
+        clearBackdrop();
+        Bitmap oldSnapshot = behind;
+        behind = snapshot;
+        if (oldSnapshot != snapshot) recycle(oldSnapshot);
+        applyBackdrop();
+        open = true;
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        generation++;
+        buildGrid(generation);
+        setVisibility(VISIBLE);
+        post(this::focusDefault);
+    }
+
+    void close() {
+        if (!open) return;
+        open = false;
+        generation++;
+        setVisibility(GONE);
+        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        clearGrid();
+        clearBackdrop();
+        clearSnapshot();
+        if (host != null) host.onWallpaperPickerClosed();
+    }
+
+    void release() {
+        if (released) return;
+        released = true;
+        open = false;
+        generation++;
+        setVisibility(GONE);
+        clearGrid();
+        clearBackdrop();
+        clearSnapshot();
+        worker.shutdownNow();
+    }
+
+    boolean handleKeyEvent(KeyEvent event) {
+        if (!open || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+        int key = event.getKeyCode();
+        if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) {
+            close();
+            return true;
+        }
+        return false;
+    }
+
+    void focusDefault() {
+        if (!open) return;
+        View target = initialFocus;
+        if (target != null && target.isFocusable() && target.isShown()) {
+            target.requestFocus();
+        }
+    }
+
+    private void applyBackdrop() {
+        clearBackdrop();
+        if (behind != null && !behind.isRecycled() && !GlassConfig.lighterMode()) {
+            int clarity = GlassConfig.clarity();
+            backdrop.setBackground(new FrostDrawable(backdrop, behind, 0,
+                    GlassConfig.settingsBackdropTop(clarity), GlassConfig.settingsBackdropBottom(clarity),
+                    0, 0, 0, GlassOptics.backdrop(clarity)));
+        } else {
+            backdrop.setBackgroundColor(0xE80A0C14);
+        }
+    }
+
+    private void buildGrid(int taskGeneration) {
+        clearGrid();
+        List<String> names = Scenery.all(getContext());
+        String selected = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
+        if (names.isEmpty()) {
+            TextView empty = text(16, 500, 0xB3FFFFFF);
+            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
+            empty.setPadding(Ui.dp(18), Ui.dp(18), Ui.dp(18), Ui.dp(18));
+            empty.setFocusable(true);
+            cards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            initialFocus = empty;
+            return;
+        }
+
+        GridLayout grid = new GridLayout(getContext());
+        grid.setColumnCount(3);
+        grid.setUseDefaultMargins(false);
+        grid.setClipChildren(false);
+        grid.setClipToPadding(false);
+        for (int i = 0; i < names.size(); i++) {
+            final String name = names.get(i);
+            FrameLayout tile = new FrameLayout(getContext());
+            tile.setFocusable(true);
+            tile.setClickable(true);
+            tile.setBackground(Glass.settingsCard(14));
+
+            ImageView thumb = new ImageView(getContext());
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            GradientDrawable thumbBg = new GradientDrawable();
+            thumbBg.setCornerRadius(Ui.dp(8));
+            thumbBg.setColor(0x26FFFFFF);
+            thumb.setBackground(thumbBg);
+            FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(-1, -1);
+            thumbLp.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(26));
+            tile.addView(thumb, thumbLp);
+            thumbViews.add(thumb);
+            loadThumb(name, thumb, taskGeneration);
+
+            TextView label = text(12, 600, 0xFFFFFFFF);
+            label.setText(name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", ""));
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(Ui.dp(4), 0, Ui.dp(4), Ui.dp(4));
+            label.setDuplicateParentStateEnabled(true);
+            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(-1, Ui.dp(22), Gravity.BOTTOM);
+            tile.addView(label, labelLp);
+
+            if (name.equals(selected)) {
+                ImageView check = new ImageView(getContext());
+                check.setImageResource(R.drawable.ic_check);
+                check.setImageTintList(android.content.res.ColorStateList.valueOf(0xFF30D158));
+                GradientDrawable checkBg = new GradientDrawable();
+                checkBg.setShape(GradientDrawable.OVAL);
+                checkBg.setColor(0xB3000000);
+                check.setBackground(checkBg);
+                check.setPadding(Ui.dp(3), Ui.dp(3), Ui.dp(3), Ui.dp(3));
+                FrameLayout.LayoutParams checkLp = new FrameLayout.LayoutParams(Ui.dp(22), Ui.dp(22), Gravity.TOP | Gravity.END);
+                checkLp.setMargins(0, Ui.dp(10), Ui.dp(10), 0);
+                tile.addView(check, checkLp);
+                initialFocus = tile;
+            }
+
+            tile.setOnClickListener(v -> {
+                prefs.edit().putString("wallpaper", name)
+                        .putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
+                if (host != null) host.onWallpaperSelected(name);
+                close();
+            });
+            Glass.interactive(tile, 1.03f, true, null);
+
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.columnSpec = GridLayout.spec(i % 3, 1f);
+            lp.width = 0;
+            lp.height = Ui.dp(150);
+            lp.setMargins(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+            grid.addView(tile, lp);
+            if (i == 0 && !selected.equals(name)) initialFocus = tile;
+        }
+        cards.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void loadThumb(String name, ImageView view, int taskGeneration) {
+        worker.execute(() -> {
+            Bitmap source = null;
+            Bitmap small = null;
+            try {
+                source = Scenery.load(getContext(), name);
+                if (source == null) return;
+                small = Bitmap.createScaledBitmap(source, 288, 162, true);
+                if (small != source && !source.isRecycled()) source.recycle();
+                source = null;
+                final Bitmap result = small;
+                small = null;
+                ui.post(() -> {
+                    if (!released && open && generation == taskGeneration && view.isShown()) {
+                        view.setImageBitmap(result);
+                        thumbBitmaps.add(result);
+                    } else if (!result.isRecycled()) {
+                        result.recycle();
+                    }
+                });
+            } catch (RuntimeException ignored) {
+            } finally {
+                recycle(source);
+                recycle(small);
+            }
+        });
+    }
+
+    private void clearGrid() {
+        for (ImageView view : thumbViews) view.setImageDrawable(null);
+        thumbViews.clear();
+        for (Bitmap bitmap : thumbBitmaps) recycle(bitmap);
+        thumbBitmaps.clear();
+        cards.removeAllViews();
+        initialFocus = null;
+    }
+
+    private void clearBackdrop() {
+        Drawable background = backdrop.getBackground();
+        backdrop.setBackground(null);
+        if (background instanceof FrostDrawable) {
+            ((FrostDrawable) background).releaseRefracted();
+        }
+    }
+
+    private void clearSnapshot() {
+        Bitmap old = behind;
+        behind = null;
+        recycle(old);
+    }
+
+    private TextView text(float size, int weight, int color) {
+        TextView view = new TextView(getContext());
+        view.setTextSize(size);
+        view.setTypeface(Ui.font(weight));
+        view.setTextColor(color);
+        view.setIncludeFontPadding(false);
+        return view;
+    }
+
+    private static void recycle(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+    }
+}

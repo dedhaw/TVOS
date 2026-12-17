@@ -28,7 +28,6 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -51,6 +50,7 @@ final class HomeSettings extends FrameLayout {
         void onSettingsClosed();
         void onGlassChanged();
         void onWallpaperSelected(String name);
+        void openWallpaperPicker();
         void onRotationChanged();
         void onClockFormatChanged();
         void onWeatherSettingsChanged(boolean refetch);
@@ -100,6 +100,8 @@ final class HomeSettings extends FrameLayout {
     private final TextView footer;
     private final List<View> railRows = new ArrayList<>();
     private final List<View> paneRows = new ArrayList<>();
+    private View wallpaperRow;
+    private TextView wallpaperValue;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -111,7 +113,6 @@ final class HomeSettings extends FrameLayout {
     private boolean inlineMode = false;
     private Runnable statusReset;
     private View focusReturn;
-    private View wallpaperPickerTarget;
     private Bitmap lastBehind;
     private boolean open;
     private ValueAnimator panelAnim;
@@ -314,14 +315,6 @@ final class HomeSettings extends FrameLayout {
         });
     }
 
-    /** Opens Look & Glass and moves focus to the shared wallpaper picker. */
-    void openWallpaperPicker(Bitmap behind) {
-        open(behind);
-        scroller.post(() -> {
-            if (open && wallpaperPickerTarget != null) wallpaperPickerTarget.requestFocus();
-        });
-    }
-
     void close() {
         if (!isOpen()) return;
         open = false;
@@ -509,7 +502,8 @@ final class HomeSettings extends FrameLayout {
                     });
         }
         sectionHeader("Wallpaper");
-        wallpaperRows();
+        wallpaperRow = valueRow("Wallpaper", "Choose a local photo or video",
+                wallpaperSummary(), host::openWallpaperPicker);
         valueRow("Rotate wallpapers", "Cycles through your wallpaper photos",
                 WALL_ROTATE_LABELS[Math.max(0, Math.min(WALL_ROTATE_LABELS.length - 1, prefs.getInt("wallpaper_rotate", 0)))],
                 () -> {
@@ -580,105 +574,23 @@ final class HomeSettings extends FrameLayout {
         return s;
     }
 
-    private void wallpaperRows() {
-        wallpaperPickerTarget = null;
-        List<String> names = Scenery.all(getContext());
-        String current = Scenery.resolveName(getContext(), prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
-        if (names.isEmpty()) {
-            TextView empty = text(12, 500, 0xB3FFFFFF);
-            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
-            empty.setPadding(Ui.dp(14), Ui.dp(14), Ui.dp(14), Ui.dp(14));
-            empty.setFocusable(true);
-            wallpaperPickerTarget = empty;
-            paneCards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-            return;
-        }
-        GridLayout grid = new GridLayout(getContext());
-        grid.setColumnCount(3);
-        grid.setUseDefaultMargins(false);
-        grid.setClipChildren(false);
-        grid.setClipToPadding(false);
-        grid.setPadding(0, 0, 0, Ui.dp(6));
-        for (int i = 0; i < names.size(); i++) {
-            final String name = names.get(i);
-            final boolean selected = name.equals(current);
-            FrameLayout tile = new FrameLayout(getContext());
-            tile.setFocusable(true);
-            tile.setClickable(true);
-            tile.setBackground(Glass.settingsCard(14));
-            if (i == 0) wallpaperPickerTarget = tile;
-            tile.setOnClickListener(v -> {
-                prefs.edit().putString("wallpaper", name).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
-                host.onWallpaperSelected(name);
-                rebuildPane();
-                status("Wallpaper: " + prettyWallpaper(name));
-            });
-
-            ImageView thumb = new ImageView(getContext());
-            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumb.setBackground(new GradientDrawable());
-            ((GradientDrawable) thumb.getBackground()).setCornerRadius(Ui.dp(8));
-            ((GradientDrawable) thumb.getBackground()).setColor(0x26FFFFFF);
-            thumb.setPadding(0, 0, 0, 0);
-            FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(-1, -1);
-            thumbLp.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(26));
-            tile.addView(thumb, thumbLp);
-            loadThumb(name, thumb);
-
-            TextView label = new TextView(getContext());
-            label.setText(prettyWallpaper(name));
-            label.setDuplicateParentStateEnabled(true);
-            label.setTextColor(INK_PRIMARY);
-            label.setTextSize(11.5f);
-            label.setTypeface(Ui.font(600));
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(Ui.dp(4), 0, Ui.dp(4), Ui.dp(4));
-            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(-1, Ui.dp(20), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            tile.addView(label, labelLp);
-
-            if (selected) {
-                ImageView check = new ImageView(getContext());
-                check.setImageResource(R.drawable.ic_check);
-                check.setImageTintList(android.content.res.ColorStateList.valueOf(0xFF30D158));
-                GradientDrawable checkBg = new GradientDrawable();
-                checkBg.setShape(GradientDrawable.OVAL);
-                checkBg.setColor(0xB3000000);
-                check.setBackground(checkBg);
-                check.setPadding(Ui.dp(3), Ui.dp(3), Ui.dp(3), Ui.dp(3));
-                FrameLayout.LayoutParams checkLp = new FrameLayout.LayoutParams(Ui.dp(22), Ui.dp(22), Gravity.TOP | Gravity.END);
-                checkLp.setMargins(0, Ui.dp(10), Ui.dp(10), 0);
-                tile.addView(check, checkLp);
-            }
-            Glass.interactive(tile, 1.03f, true, null);
-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.columnSpec = GridLayout.spec(i % 3, 1f);
-            lp.width = 0;
-            lp.height = Ui.dp(118);
-            lp.setMargins(Ui.dp(5), Ui.dp(5), Ui.dp(5), Ui.dp(5));
-            grid.addView(tile, lp);
-            paneRows.add(tile);
-        }
-        grid.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        paneCards.addView(grid);
-    }
-
-    private void loadThumb(String name, ImageView iv) {
-        worker.execute(() -> {
-            try {
-                Bitmap b = Scenery.load(getContext(), name);
-                if (b == null) return;
-                Bitmap small = Bitmap.createScaledBitmap(b, 288, 162, true);
-                if (b != small) b.recycle();
-                ui.post(() -> iv.setImageBitmap(small));
-            } catch (Exception ignored) {
-            }
-        });
-    }
-
-    private String prettyWallpaper(String name) {
+    private String wallpaperSummary() {
+        String name = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
+        if (name == null || name.isEmpty()) return "No wallpaper";
         return name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
+    }
+
+    void updateWallpaperSummary() {
+        if (wallpaperValue != null) wallpaperValue.setText(wallpaperSummary());
+    }
+
+    void focusWallpaperRow() {
+        if (!open || wallpaperRow == null) return;
+        wallpaperRow.requestFocus();
+        android.graphics.Rect rect = new android.graphics.Rect();
+        wallpaperRow.getDrawingRect(rect);
+        scroller.offsetDescendantRectToMyCoords(wallpaperRow, rect);
+        scroller.requestChildRectangleOnScreen(wallpaperRow, rect, false);
     }
 
     // ---- Weather --------------------------------------------------------------------------
@@ -1239,7 +1151,7 @@ final class HomeSettings extends FrameLayout {
         paneRows.add(row);
     }
 
-    private void valueRow(String title, String subtitle, String value, Runnable onClick) {
+    private LinearLayout valueRow(String title, String subtitle, String value, Runnable onClick) {
         LinearLayout card = card();
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1260,6 +1172,7 @@ final class HomeSettings extends FrameLayout {
         v.setText(value);
         v.setGravity(Gravity.END);
         row.addView(v, new LinearLayout.LayoutParams(-2, -2));
+        if ("Wallpaper".equals(title)) wallpaperValue = v;
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
         Glass.interactive(row, 1.02f, true, null);
         TextView s = text(9.5f, 500, 0x99FFFFFF);
@@ -1268,6 +1181,7 @@ final class HomeSettings extends FrameLayout {
         card.addView(s);
         paneCards.addView(card);
         paneRows.add(row);
+        return row;
     }
 
     private void dangerRow(String title, String subtitle, Runnable onClick) {
