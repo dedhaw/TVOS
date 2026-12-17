@@ -187,13 +187,14 @@ final class Art {
      */
     static Bitmap refractDock(Bitmap backdropScreen, int left, int top, int width, int height,
                               float radiusPx, int clarity) {
-        return LiquidGlass.bakeSurface(backdropScreen, backdropScreen, left, top, width, height,
-                radiusPx, clarity, false, GlassConfig.dispersion());
+        return LiquidGlass.bake(backdropScreen, backdropScreen, left, top, width, height,
+                radiusPx, GlassOptics.dock(clarity, GlassConfig.dispersion(), GlassConfig.rimMirror()));
     }
 
     /**
-     * Clear/monochrome frosted glass tile: grayscale + bright luminance lift + cool-crystal wash +
-     * curved upper meniscus sheen + bottom refractive caustic + directional Fresnel prism rim.
+     * Clear/monochrome Liquid Glass tile: desaturated crystal luminance lift, top reflection
+     * ivory sheen, inner bevel shadow band, warm bottom caustic, directional studio Fresnel rim,
+     * and a subtle dark outer outline.
      */
     static Bitmap glassTile(Bitmap src, float radius) {
         if (src == null || src.isRecycled()) return null;
@@ -202,59 +203,84 @@ final class Art {
         ColorMatrix cm = new ColorMatrix();
         cm.setSaturation(0f);
         cm.postConcat(new ColorMatrix(new float[] {
-                1.22f, 0, 0, 0, 14f,
-                0, 1.22f, 0, 0, 14f,
-                0, 0, 1.22f, 0, 14f,
+                1.20f, 0, 0, 0, 16f,
+                0, 1.20f, 0, 0, 16f,
+                0, 0, 1.20f, 0, 16f,
                 0, 0, 0, 1f, 0}));
         Canvas c = new Canvas(out);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         p.setColorFilter(new ColorMatrixColorFilter(cm));
         c.drawBitmap(src, 0, 0, p);
 
-        // Lighter cool-crystal wash clipped to the rounded tile silhouette
+        // Crystal resting wash clipped to the rounded tile silhouette
         PorterDuffXfermode atop = new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP);
         p.setColorFilter(null);
         p.setXfermode(atop);
-        p.setColor(0x38202838);
+        p.setColor(0x2E222836);
         c.drawRoundRect(0, 0, w, h, radius, radius, p);
 
-        // Curved upper meniscus specular reflection path
-        Path meniscus = new Path();
-        meniscus.moveTo(0, 0);
-        meniscus.lineTo(w, 0);
-        meniscus.lineTo(w, h * 0.36f);
-        meniscus.quadTo(w * 0.5f, h * 0.50f, 0, h * 0.34f);
-        meniscus.close();
-        p.setShader(new LinearGradient(0, 0, w * 0.35f, h * 0.46f,
-                new int[] {0x66FFFFFF, 0x24E8F8FF, 0x00FFFFFF},
-                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
-        c.drawPath(meniscus, p);
+        // Top reflection dim ivory sheen (bilalgursen/liquid-glass topRefl balance)
+        Path topSheen = new Path();
+        topSheen.moveTo(0, 0);
+        topSheen.lineTo(w, 0);
+        topSheen.lineTo(w, h * 0.42f);
+        topSheen.quadTo(w * 0.5f, h * 0.54f, 0, h * 0.38f);
+        topSheen.close();
+        p.setShader(new LinearGradient(0, 0, w * 0.28f, h * 0.48f,
+                new int[] {0x5CFFFDF2, 0x22FFF8E4, 0x00FFFFFF},
+                new float[] {0f, 0.50f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(topSheen, p);
 
-        // Subtle bottom refractive caustic arc
+        // Warm bottom caustic (0x44FFEBD8)
         Path caustic = new Path();
         caustic.moveTo(0, h);
         caustic.lineTo(w, h);
-        caustic.lineTo(w, h * 0.78f);
-        caustic.quadTo(w * 0.5f, h * 0.68f, 0, h * 0.82f);
+        caustic.lineTo(w, h * 0.76f);
+        caustic.quadTo(w * 0.5f, h * 0.66f, 0, h * 0.80f);
         caustic.close();
-        p.setShader(new LinearGradient(w * 0.35f, h * 0.72f, w, h,
-                new int[] {0x00FFFFFF, 0x1EFFECD8, 0x42FFFFFF},
-                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        p.setShader(new LinearGradient(0, h * 0.72f, 0, h,
+                new int[] {0x00FFEBD8, 0x44FFEBD8, 0x52FFF4E8},
+                new float[] {0f, 0.58f, 1f}, Shader.TileMode.CLAMP));
         c.drawPath(caustic, p);
 
-        // Crisp directional Fresnel rim with subtle cyan/white specular accent
+        // Inner bevel shadow band just inside the rim
+        Paint bevel = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        bevel.setStyle(Paint.Style.STROKE);
+        float bevelW = Math.max(2f, Ui.dp(2.4f));
+        bevel.setStrokeWidth(bevelW);
+        bevel.setXfermode(atop);
+        float bevelIn = Math.max(1.5f, Ui.dp(1.8f)) + bevelW * 0.5f;
+        RectF bevelRect = new RectF(bevelIn, bevelIn, w - bevelIn, h - bevelIn);
+        float bevelR = Math.max(0f, radius - bevelIn);
+        bevel.setShader(new LinearGradient(0, 0, w * 0.7f, h,
+                new int[] {0x3804060E, 0x1E04060E, 0x1404060E},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(bevelRect, bevelR, bevelR, bevel);
+
+        // Crisp directional studio Fresnel rim (right/left studio lobes + soft bottom)
         Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         rim.setStyle(Paint.Style.STROKE);
-        float sw = Math.max(1.25f, Ui.dp(1.2f));
+        float sw = Math.max(1.25f, Ui.dp(1.25f));
         rim.setStrokeWidth(sw);
         rim.setXfermode(atop);
-        float halfSw = sw * 0.5f;
-        RectF inner = new RectF(halfSw, halfSw, w - halfSw, h - halfSw);
-        float ir = Math.max(0f, radius - halfSw);
-        rim.setShader(new LinearGradient(0, 0, w * 0.55f, h,
-                new int[] {0xEAFFFFFF, 0xB8C4F0FF, 0x38FFFFFF, 0x8CFFF2E0},
-                new float[] {0f, 0.25f, 0.58f, 1f}, Shader.TileMode.CLAMP));
+        float rimIn = Math.max(0.8f, Ui.dp(0.8f)) + sw * 0.5f;
+        RectF inner = new RectF(rimIn, rimIn, w - rimIn, h - rimIn);
+        float ir = Math.max(0f, radius - rimIn);
+        rim.setShader(new LinearGradient(0, h * 0.15f, w, h * 0.85f,
+                new int[] {0x9CFFFFFF, 0x30FFFFFF, 0xECFFFFFF, 0x62FFEEDB},
+                new float[] {0f, 0.42f, 0.78f, 1f}, Shader.TileMode.CLAMP));
         c.drawRoundRect(inner, ir, ir, rim);
+
+        // Subtle dark outer hairline outline
+        Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        outline.setStyle(Paint.Style.STROKE);
+        float ow = Math.max(1f, Ui.dp(0.8f));
+        outline.setStrokeWidth(ow);
+        outline.setXfermode(atop);
+        outline.setColor(0x36000000);
+        float halfOw = ow * 0.5f;
+        RectF outer = new RectF(halfOw, halfOw, w - halfOw, h - halfOw);
+        c.drawRoundRect(outer, Math.max(0f, radius - halfOw), Math.max(0f, radius - halfOw), outline);
         return out;
     }
 
