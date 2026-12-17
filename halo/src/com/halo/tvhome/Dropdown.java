@@ -1,10 +1,20 @@
 package com.halo.tvhome;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Outline;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
@@ -22,13 +32,15 @@ final class Dropdown extends FrameLayout {
     private static final int WIDTH = 4 * 48 + 3 * 10, RADIUS = 22, INSET = 8, GAP = 6, ROW_H = 40;
     private static final float ROW_RADIUS = RADIUS - INSET;
     private final LinearLayout card;
-    private final android.view.ViewOutlineProvider panelOutline = new android.view.ViewOutlineProvider() {
+    private final ViewOutlineProvider panelOutline = new ViewOutlineProvider() {
         @Override
-        public void getOutline(View v, android.graphics.Outline o) {
+        public void getOutline(View v, Outline o) {
             o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(RADIUS));
         }
     };
     private Runnable onClose;
+    private ValueAnimator panelAnim;
+    private boolean open;
 
     Dropdown(Context c) {
         super(c);
@@ -50,23 +62,34 @@ final class Dropdown extends FrameLayout {
     }
 
     boolean isOpen() {
-        return getVisibility() == VISIBLE;
+        return open;
     }
 
-    Dropdown begin(android.graphics.Bitmap behind) {
+    Dropdown begin(Bitmap behind) {
         return begin(behind, WIDTH);
     }
 
-    Dropdown begin(android.graphics.Bitmap behind, int widthDp) {
+    Dropdown begin(Bitmap behind, int widthDp) {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        cancelChildAnimations();
+        releaseFrosts();
         card.removeAllViews();
+        card.setAlpha(1f);
+        card.setScaleX(1f);
+        card.setScaleY(1f);
+        card.setTranslationY(0f);
         card.getLayoutParams().width = Ui.dp(widthDp);
         card.requestLayout();
         int cl = GlassConfig.clarity();
-        android.graphics.Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        GlassOptics popOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(card, snap, Ui.dp(RADIUS),
                 GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
-        if (snap != null) fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), popOptics);
+        if (snap != null) fd.bakeRefractionAsync(snap, popOptics);
         card.setBackground(fd);
         card.setOutlineProvider(panelOutline);
         card.setElevation(Ui.dp(20));
@@ -75,7 +98,7 @@ final class Dropdown extends FrameLayout {
         return this;
     }
 
-    private android.graphics.Bitmap behind;
+    private Bitmap behind;
 
     Dropdown header(int icon, CharSequence title, CharSequence subtitle) {
         LinearLayout h = line(icon, title, subtitle, 0, false);
@@ -100,7 +123,10 @@ final class Dropdown extends FrameLayout {
 
     Dropdown row(int icon, CharSequence title, CharSequence subtitle, Runnable click) {
         LinearLayout r = line(icon, title, subtitle, 0x26FFFFFF, true);
-        r.setOnClickListener(v -> click.run());
+        r.setOnClickListener(v -> {
+            triggerCardGlow(v);
+            click.run();
+        });
         // Every row is the same height, one line or two, so the list reads as an even stack.
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(ROW_H));
         lp.bottomMargin = Ui.dp(GAP);
@@ -125,7 +151,10 @@ final class Dropdown extends FrameLayout {
             t.setGravity(Gravity.CENTER);
             t.setBackground(Glass.glassButton(ROW_RADIUS, 0x26FFFFFF));
             t.setFocusable(true);
-            t.setOnClickListener(v -> clicks[idx].run());
+            t.setOnClickListener(v -> {
+                triggerCardGlow(v);
+                clicks[idx].run();
+            });
             Glass.lift(t, 1f);
             ImageView iv = new ImageView(getContext());
             iv.setImageResource(icons[i]);
@@ -164,7 +193,7 @@ final class Dropdown extends FrameLayout {
     private GridLayout ccGrid;
 
     Dropdown ccGrid() {
-        card.setBackground(null);
+        releaseViewFrost(card);
         card.setOutlineProvider(null);
         card.setElevation(0);
         card.setPadding(0, 0, 0, 0);
@@ -182,32 +211,35 @@ final class Dropdown extends FrameLayout {
         // Rounded square for the big tile; capsules and circles (radius = half height) otherwise.
         final float r = rowSpan > 1 ? Ui.dp(CC_RADIUS) : h / 2f;
         int cl = GlassConfig.clarity();
-        android.graphics.Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
         int washTop = GlassConfig.ccWashTop(cl);
         int washBottom = GlassConfig.ccWashBottom(cl);
+        GlassOptics popOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(t, snap, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), popOptics);
         if (snap != null) {
-            fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+            fd.bakeRefractionAsync(snap, popOptics);
         }
         t.setBackground(fd);
-        android.graphics.drawable.StateListDrawable fg = new android.graphics.drawable.StateListDrawable();
+        StateListDrawable fg = new StateListDrawable();
         fg.addState(new int[] {android.R.attr.state_focused}, litPx(r));
         fg.setEnterFadeDuration(150);
         fg.setExitFadeDuration(150);
         t.setForeground(fg);
         // Explicit outline: the glass drawable has none, which would give a square shadow.
-        t.setOutlineProvider(new android.view.ViewOutlineProvider() {
+        t.setOutlineProvider(new ViewOutlineProvider() {
             @Override
-            public void getOutline(View v, android.graphics.Outline o) {
+            public void getOutline(View v, Outline o) {
                 o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), r);
             }
         });
         t.setElevation(Ui.dp(6));
         t.setFocusable(true);
-        t.setOnClickListener(v -> click.run());
-        t.setOnFocusChangeListener((v, f) -> v.animate().scaleX(f ? 1.06f : 1f).scaleY(f ? 1.06f : 1f)
-                .translationZ(f ? Ui.dp(8) : 0).setStartDelay(0).setDuration(300).setInterpolator(Spring.FOCUS).start());
+        t.setOnClickListener(v -> {
+            triggerCardGlow(v);
+            click.run();
+        });
+        Glass.interactive(t, 1.06f, true, null);
         GridLayout.LayoutParams lp = new GridLayout.LayoutParams(
                 GridLayout.spec(row, rowSpan), GridLayout.spec(col, colSpan));
         lp.width = w;
@@ -297,49 +329,202 @@ final class Dropdown extends FrameLayout {
     private void cascade() {
         if (GlassConfig.lighterMode() || ccGrid == null || ccGrid.getParent() != card) return;
         for (int i = 0; i < ccGrid.getChildCount(); i++) {
-            View t = ccGrid.getChildAt(i);
+            final View t = ccGrid.getChildAt(i);
+            t.animate().cancel();
             t.setAlpha(0f);
             t.setScaleX(0.86f);
             t.setScaleY(0.86f);
             t.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(20 + i * 18L).setDuration(320)
-                    .setInterpolator(Spring.PANEL).start();
+                    .setInterpolator(Spring.LIQUID_OPEN)
+                    .setUpdateListener(a -> t.setAlpha(clamp01(t.getAlpha())))
+                    .start();
         }
     }
 
     void show(Runnable onClose) {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
         this.onClose = onClose;
+        this.open = true;
         setVisibility(VISIBLE);
-        card.setPivotX(card.getWidth() > 0 ? card.getWidth() : Ui.dp(290));
+        int pw = card.getWidth() > 0 ? card.getWidth()
+                : (card.getLayoutParams().width > 0 ? card.getLayoutParams().width : Ui.dp(290));
+        card.setPivotX(pw);
         card.setPivotY(0);
         card.setAlpha(0f);
+        final ValueAnimator openAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = openAnim;
         if (GlassConfig.lighterMode()) {
             card.setScaleX(1f);
             card.setScaleY(1f);
             card.setTranslationY(0f);
-            card.animate().alpha(1f).setDuration(140).setInterpolator(AppTile.EASE).start();
+            openAnim.setDuration(140);
+            openAnim.setInterpolator(AppTile.EASE);
+            openAnim.addUpdateListener(a -> card.setAlpha(clamp01((float) a.getAnimatedValue())));
         } else {
-            card.setScaleX(0.92f);
-            card.setScaleY(0.92f);
-            card.setTranslationY(-Ui.dp(8));
+            final float startScale = 0.92f;
+            final float startTy = -Ui.dp(8);
+            card.setScaleX(startScale);
+            card.setScaleY(startScale);
+            card.setTranslationY(startTy);
             cascade();
-            card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setDuration(340)
-                    .setInterpolator(Spring.PANEL).start();
+            openAnim.setDuration(360);
+            openAnim.setInterpolator(Spring.LIQUID_OPEN);
+            openAnim.addUpdateListener(a -> {
+                float t = (float) a.getAnimatedValue();
+                card.setAlpha(clamp01(t));
+                float s = startScale + (1f - startScale) * t;
+                card.setScaleX(s);
+                card.setScaleY(s);
+                card.setTranslationY(startTy * (1f - t));
+            });
         }
+        openAnim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == openAnim) panelAnim = null;
+            }
+        });
+        openAnim.start();
         post(() -> {
+            if (!open) return;
             View first = firstFocusable(card);
             if (first != null) first.requestFocus();
         });
     }
 
     void hide() {
-        if (!isOpen()) return;
-        setVisibility(GONE);
-        behind = null;
-        card.removeAllViews();
-        card.setBackground(null);
+        if (!open) return;
+        open = false;
         Runnable r = onClose;
         onClose = null;
         if (r != null) r.run();
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        if (!isAttachedToWindow() || GlassConfig.lighterMode()) {
+            finishHide();
+            return;
+        }
+        final float startAlpha = card.getAlpha();
+        final float startScale = card.getScaleX();
+        final float startTy = card.getTranslationY();
+        final float endTy = -Ui.dp(8);
+        final ValueAnimator closeAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = closeAnim;
+        closeAnim.setDuration(240);
+        closeAnim.setInterpolator(Spring.LIQUID_CLOSE);
+        closeAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            card.setAlpha(clamp01(startAlpha * (1f - t)));
+            float s = startScale + (0.92f - startScale) * t;
+            card.setScaleX(s);
+            card.setScaleY(s);
+            card.setTranslationY(startTy + (endTy - startTy) * t);
+        });
+        closeAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == closeAnim) panelAnim = null;
+                if (!cancelled && !open) {
+                    finishHide();
+                }
+            }
+        });
+        closeAnim.start();
+    }
+
+    private void finishHide() {
+        setVisibility(GONE);
+        behind = null;
+        cancelChildAnimations();
+        card.setAlpha(1f);
+        card.setScaleX(1f);
+        card.setScaleY(1f);
+        card.setTranslationY(0f);
+        releaseFrosts();
+        card.removeAllViews();
+    }
+
+    private void cancelChildAnimations() {
+        card.animate().cancel();
+        if (ccGrid != null) {
+            for (int i = 0; i < ccGrid.getChildCount(); i++) {
+                ccGrid.getChildAt(i).animate().cancel();
+            }
+        }
+    }
+
+    private void releaseFrosts() {
+        releaseViewFrost(card);
+        ccGrid = null;
+    }
+
+    private static void releaseViewFrost(View v) {
+        if (v == null) return;
+        Drawable bg = v.getBackground();
+        v.setBackground(null);
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).releaseRefracted();
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                releaseViewFrost(g.getChildAt(i));
+            }
+        }
+    }
+
+    private void triggerCardGlow(View target) {
+        if (target != null && target.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) target.getBackground()).triggerGlow(0.5f, 0.5f);
+        }
+        Drawable cardBg = card.getBackground();
+        if (!(cardBg instanceof FrostDrawable)) return;
+        FrostDrawable fd = (FrostDrawable) cardBg;
+        int cw = card.getWidth(), ch = card.getHeight();
+        if (cw > 0 && ch > 0 && target != null) {
+            float cx = target.getWidth() * 0.5f;
+            float cy = target.getHeight() * 0.5f;
+            View cur = target;
+            while (cur != null && cur != card) {
+                cx += cur.getLeft();
+                cy += cur.getTop();
+                ViewParent p = cur.getParent();
+                cur = p instanceof View ? (View) p : null;
+            }
+            if (cur == card) {
+                fd.triggerGlow(cx / cw, cy / ch);
+                return;
+            }
+        }
+        fd.triggerGlow(0.5f, 0.5f);
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        open = false;
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        cancelChildAnimations();
+        releaseFrosts();
+        super.onDetachedFromWindow();
     }
 
     private static View firstFocusable(android.view.ViewGroup g) {
