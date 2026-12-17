@@ -71,6 +71,17 @@ final class HomeSettings extends FrameLayout {
     private static final String[] WALL_ROTATE_LABELS = {"Off", "Every 15 Minutes", "Every Hour", "Every Day"};
     private static final long[] WALL_ROTATE_MS = {0, 15 * 60_000L, 60 * 60_000L, 24 * 60 * 60_000L};
 
+    private static final android.content.res.ColorStateList INK_PRIMARY = ink(0xFF111318, 0xFFFFFFFF);
+    private static final android.content.res.ColorStateList INK_RAIL = ink(0xFF111318, 0xE6FFFFFF);
+    private static final android.content.res.ColorStateList INK_SECONDARY = ink(0xCC111318, 0xB3FFFFFF);
+    private static final android.content.res.ColorStateList INK_DANGER = ink(0xFFD70015, 0xFFFF6B5E);
+
+    private static android.content.res.ColorStateList ink(int focused, int idle) {
+        return new android.content.res.ColorStateList(
+                new int[][] {{android.R.attr.state_focused}, {}},
+                new int[] {focused, idle});
+    }
+
     private final Host host;
     private final AppRepo repo;
     private final SoundFx fx;
@@ -143,11 +154,13 @@ final class HomeSettings extends FrameLayout {
             });
             ImageView icon = new ImageView(c);
             icon.setImageResource(CAT_ICONS[i]);
-            icon.setImageTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+            icon.setDuplicateParentStateEnabled(true);
+            icon.setImageTintList(INK_PRIMARY);
             row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
             TextView label = new TextView(c);
             label.setText(CAT_LABELS[i]);
-            label.setTextColor(0xE6FFFFFF);
+            label.setDuplicateParentStateEnabled(true);
+            label.setTextColor(INK_RAIL);
             label.setTextSize(13);
             label.setTypeface(Ui.font(600));
             label.setIncludeFontPadding(false);
@@ -160,11 +173,11 @@ final class HomeSettings extends FrameLayout {
         }
 
         // Right pane
-        FrameLayout paneFrame = new FrameLayout(c);
-        paneFrame.setPadding(Ui.dp(8), Ui.dp(26), Ui.dp(26), Ui.dp(64));
-        LayoutParams paneLp = new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
+        LinearLayout paneFrame = new LinearLayout(c);
+        paneFrame.setOrientation(LinearLayout.VERTICAL);
+        paneFrame.setPadding(Ui.dp(18), Ui.dp(26), Ui.dp(32), Ui.dp(52));
+        LayoutParams paneLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
         paneLp.leftMargin = Ui.dp(204);
-        paneLp.width = 0;
         backdrop.addView(paneFrame, paneLp);
 
         paneTitle = new TextView(c);
@@ -172,23 +185,27 @@ final class HomeSettings extends FrameLayout {
         paneTitle.setTextSize(18);
         paneTitle.setTypeface(Ui.font(680));
         paneTitle.setIncludeFontPadding(false);
-        paneFrame.addView(paneTitle, new FrameLayout.LayoutParams(-1, -2));
+        paneFrame.addView(paneTitle, new LinearLayout.LayoutParams(-1, -2));
 
         paneHint = new TextView(c);
         paneHint.setTextColor(0x99FFFFFF);
         paneHint.setTextSize(12);
         paneHint.setTypeface(Ui.font(500));
         paneHint.setIncludeFontPadding(false);
-        paneFrame.addView(paneHint, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.START));
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
+        hintLp.topMargin = Ui.dp(4);
+        paneFrame.addView(paneHint, hintLp);
 
         scroller = new ScrollView(c);
         scroller.setClipToPadding(false);
         scroller.setFillViewport(true);
-        paneFrame.addView(scroller, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP | Gravity.START));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        scLp.topMargin = Ui.dp(10);
+        paneFrame.addView(scroller, scLp);
 
         paneCards = new LinearLayout(c);
         paneCards.setOrientation(LinearLayout.VERTICAL);
-        paneCards.setPadding(0, Ui.dp(18), 0, 0);
+        paneCards.setPadding(0, Ui.dp(4), 0, Ui.dp(12));
         scroller.addView(paneCards, new ScrollView.LayoutParams(-1, -2));
 
         // Footer hint
@@ -244,8 +261,14 @@ final class HomeSettings extends FrameLayout {
     void close() {
         if (!isOpen()) return;
         setVisibility(GONE);
+        final Bitmap prev = lastBehind;
         lastBehind = null;
+        android.graphics.drawable.Drawable bg = backdrop.getBackground();
         backdrop.setBackground(null);
+        if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
+        if (prev != null && !prev.isRecycled()) {
+            post(() -> { if (!prev.isRecycled()) prev.recycle(); });
+        }
         reordering = false;
         reorderIndex = -1;
         inlineMode = false;
@@ -288,7 +311,7 @@ final class HomeSettings extends FrameLayout {
                 if (restoreIdx < paneRows.size()) paneRows.get(restoreIdx).requestFocus();
             });
         } else {
-            scroller.post(() -> scroller.fullScroll(View.FOCUS_UP));
+            scroller.post(() -> scroller.scrollTo(0, 0));
         }
     }
 
@@ -383,6 +406,7 @@ final class HomeSettings extends FrameLayout {
         meter.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(10));
         for (int i = 1; i <= 5; i++) {
             View seg = new View(getContext());
+            seg.setDuplicateParentStateEnabled(true);
             seg.setBackground(segPaint(i <= step));
             meter.addView(seg, new LinearLayout.LayoutParams(0, Ui.dp(8), 1f));
             if (i < 5) meter.addView(new View(getContext()), new LinearLayout.LayoutParams(Ui.dp(6), 1));
@@ -393,10 +417,16 @@ final class HomeSettings extends FrameLayout {
     }
 
     private android.graphics.drawable.Drawable segPaint(boolean filled) {
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(Ui.dp(4));
-        g.setColor(filled ? 0xFFFFFFFF : 0x33FFFFFF);
-        return g;
+        StateListDrawable s = new StateListDrawable();
+        GradientDrawable focused = new GradientDrawable();
+        focused.setCornerRadius(Ui.dp(4));
+        focused.setColor(filled ? 0xFF0A84FF : 0x33111318);
+        GradientDrawable idle = new GradientDrawable();
+        idle.setCornerRadius(Ui.dp(4));
+        idle.setColor(filled ? 0xFFFFFFFF : 0x33FFFFFF);
+        s.addState(new int[] {android.R.attr.state_focused}, focused);
+        s.addState(new int[] {}, idle);
+        return s;
     }
 
     private void wallpaperRows() {
@@ -428,7 +458,8 @@ final class HomeSettings extends FrameLayout {
             row.addView(thumb);
             TextView label = new TextView(getContext());
             label.setText(prettyWallpaper(name));
-            label.setTextColor(0xFFFFFFFF);
+            label.setDuplicateParentStateEnabled(true);
+            label.setTextColor(INK_PRIMARY);
             label.setTextSize(11.5f);
             label.setTypeface(Ui.font(600));
             label.setSingleLine(true);
@@ -442,7 +473,9 @@ final class HomeSettings extends FrameLayout {
                 check.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
                 row.addView(check);
             }
-            paneCards.addView(row);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = Ui.dp(6);
+            paneCards.addView(row, rlp);
             paneRows.add(row);
         }
     }
@@ -646,6 +679,8 @@ final class HomeSettings extends FrameLayout {
             thumb.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(36), Ui.dp(22)));
             row.addView(thumb);
             TextView label = text(11.5f, 600, 0xFFFFFFFF);
+            label.setDuplicateParentStateEnabled(true);
+            label.setTextColor(INK_PRIMARY);
             label.setText(app.label);
             label.setSingleLine(true);
             label.setEllipsize(TextUtils.TruncateAt.END);
@@ -667,7 +702,9 @@ final class HomeSettings extends FrameLayout {
                 startReorder(idx);
                 return true;
             });
-            paneCards.addView(row);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = Ui.dp(6);
+            paneCards.addView(row, rlp);
             paneRows.add(row);
         }
         sectionHeader("Hold OK on an app to reorder");
@@ -893,35 +930,51 @@ final class HomeSettings extends FrameLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
         row.setFocusable(true);
         row.setClickable(true);
         row.setBackground(Glass.settingsCard(14));
         row.setOnClickListener(v -> onClick.run());
         TextView t = text(11.5f, 600, 0xFFFFFFFF);
+        t.setDuplicateParentStateEnabled(true);
+        t.setTextColor(INK_PRIMARY);
         t.setText(title);
         row.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         View check = new View(getContext());
-        check.setBackground(new GradientDrawable());
-        ((GradientDrawable) check.getBackground()).setCornerRadius(Ui.dp(10));
-        ((GradientDrawable) check.getBackground()).setColor(checked ? 0xFF30D158 : 0x00000000);
-        ((GradientDrawable) check.getBackground()).setStroke(Math.max(1, Ui.dp(1f)), checked ? 0xFF30D158 : 0x66FFFFFF);
-        check.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
+        check.setDuplicateParentStateEnabled(true);
         if (checked) {
+            GradientDrawable onBg = new GradientDrawable();
+            onBg.setCornerRadius(Ui.dp(10));
+            onBg.setColor(0xFF30D158);
             ImageView tick = new ImageView(getContext());
             tick.setImageResource(R.drawable.ic_check);
             tick.setImageTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
             LinearLayout tickWrap = new LinearLayout(getContext());
             tickWrap.setGravity(Gravity.CENTER);
-            tickWrap.setBackground(check.getBackground());
+            tickWrap.setBackground(onBg);
+            tickWrap.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
             tickWrap.addView(tick, new LinearLayout.LayoutParams(Ui.dp(13), Ui.dp(13)));
             row.addView(tickWrap);
         } else {
+            StateListDrawable ring = new StateListDrawable();
+            GradientDrawable fRing = new GradientDrawable();
+            fRing.setCornerRadius(Ui.dp(10));
+            fRing.setColor(0x00000000);
+            fRing.setStroke(Math.max(1, Ui.dp(1.2f)), 0x99111318);
+            GradientDrawable iRing = new GradientDrawable();
+            iRing.setCornerRadius(Ui.dp(10));
+            iRing.setColor(0x00000000);
+            iRing.setStroke(Math.max(1, Ui.dp(1.2f)), 0x66FFFFFF);
+            ring.addState(new int[] {android.R.attr.state_focused}, fRing);
+            ring.addState(new int[] {}, iRing);
+            check.setBackground(ring);
+            check.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
             row.addView(check);
         }
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
         TextView s = text(9.5f, 500, 0x99FFFFFF);
         s.setText(subtitle);
-        s.setPadding(Ui.dp(2), Ui.dp(2), Ui.dp(2), 0);
+        s.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), 0);
         card.addView(s);
         paneCards.addView(card);
         paneRows.add(row);
@@ -932,21 +985,26 @@ final class HomeSettings extends FrameLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
         row.setFocusable(true);
         row.setClickable(true);
         row.setBackground(Glass.settingsCard(14));
         row.setOnClickListener(v -> onClick.run());
         TextView t = text(11.5f, 600, 0xFFFFFFFF);
+        t.setDuplicateParentStateEnabled(true);
+        t.setTextColor(INK_PRIMARY);
         t.setText(title);
         row.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView v = text(11, 600, 0xB3FFFFFF);
+        v.setDuplicateParentStateEnabled(true);
+        v.setTextColor(INK_SECONDARY);
         v.setText(value);
         v.setGravity(Gravity.END);
         row.addView(v, new LinearLayout.LayoutParams(-2, -2));
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
         TextView s = text(9.5f, 500, 0x99FFFFFF);
         s.setText(subtitle);
-        s.setPadding(Ui.dp(2), Ui.dp(2), Ui.dp(2), 0);
+        s.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), 0);
         card.addView(s);
         paneCards.addView(card);
         paneRows.add(row);
@@ -957,17 +1015,20 @@ final class HomeSettings extends FrameLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
         row.setFocusable(true);
         row.setClickable(true);
         row.setBackground(Glass.settingsCard(14));
         row.setOnClickListener(v -> onClick.run());
         TextView t = text(11.5f, 600, 0xFFFF6B5E);
+        t.setDuplicateParentStateEnabled(true);
+        t.setTextColor(INK_DANGER);
         t.setText(title);
         row.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
         TextView s = text(9.5f, 500, 0x99FFFFFF);
         s.setText(subtitle);
-        s.setPadding(Ui.dp(2), Ui.dp(2), Ui.dp(2), 0);
+        s.setPadding(Ui.dp(2), Ui.dp(4), Ui.dp(2), 0);
         card.addView(s);
         paneCards.addView(card);
         paneRows.add(row);

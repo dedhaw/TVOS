@@ -31,6 +31,7 @@ final class FrostDock extends View {
     private final RectF r = new RectF();
     private final int[] loc = new int[2];
     private BitmapShader shader;
+    private Bitmap frostBmp;
     private BitmapShader refractedShader;
     private Bitmap refractedBmp;
     private float rimHalf;
@@ -57,6 +58,7 @@ final class FrostDock extends View {
     }
 
     void setFrost(Bitmap b) {
+        frostBmp = b;
         shader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         frost.setShader(shader);
         invalidate();
@@ -64,10 +66,25 @@ final class FrostDock extends View {
 
     /** Baked optical-lens refraction bitmap for the dock region, or null to use the shader. */
     void setRefracted(Bitmap b) {
+        final Bitmap prev = refractedBmp;
         refractedBmp = b;
         refractedShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         refracted.setShader(refractedShader);
         invalidate();
+        if (prev != null && prev != b && !prev.isRecycled()) {
+            if (isAttachedToWindow()) {
+                post(() -> {
+                    if (!prev.isRecycled()) prev.recycle();
+                });
+            } else {
+                prev.recycle();
+            }
+        }
+    }
+
+    /** Clears the baked refraction bitmap and falls back to the screen-space frost shader. */
+    void clearRefracted() {
+        setRefracted(null);
     }
 
     void setScrolling(boolean s) {
@@ -132,7 +149,7 @@ final class FrostDock extends View {
             m.setScale(w / (float) refractedBmp.getWidth(), h / (float) refractedBmp.getHeight());
             refractedShader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, refracted);
-        } else if (shader != null) {
+        } else if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
             getLocationOnScreen(loc);
             m.setTranslate(-loc[0], -loc[1]);
             shader.setLocalMatrix(m);
