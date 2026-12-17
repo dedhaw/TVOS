@@ -2186,7 +2186,7 @@ public class HomeActivity extends Activity
     private void buildHome(Dropdown d) {
         d.header(R.drawable.ic_home, "Home Screen", null);
         d.row(R.drawable.ic_sparkles, "Home Settings…", null, then(this::openHomeSettings));
-        d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::showWallpapers));
+        d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::openHomeSettings));
         d.row(R.drawable.ic_photo, "Wallpaper Style", clearStyle() ? "Clear" : "Soft", then(this::showWallpaperStyle));
         d.row(R.drawable.ic_timer, "Rotate Wallpapers", rotationStatus(),
                 then(this::showRotation));
@@ -2322,14 +2322,6 @@ public class HomeActivity extends Activity
         }
         getSystemService(android.app.ActivityManager.class).killBackgroundProcesses(e.pkg);
         Toast.makeText(this, e.label + " closed", Toast.LENGTH_SHORT).show();
-    }
-
-    private void showWallpapers() {
-        List<String> names = Scenery.all(this);
-        openMenu("Wallpaper", "Add your own photos with the setup script", names.toArray(new String[0]), i -> {
-            prefs.edit().putString("wallpaper", names.get(i)).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
-            applyWallpaperAsync(names.get(i));
-        });
     }
 
     private List<AppEntry> hiddenEntries(Set<String> hidden) {
