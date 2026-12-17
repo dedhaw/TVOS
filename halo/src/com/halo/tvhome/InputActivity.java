@@ -110,7 +110,7 @@ public final class InputActivity extends Activity {
 
     private TextView fullStatus, fullName;
     private FrameLayout topChrome;
-    private LinearLayout topLeftPill, topRightPill;
+    private LinearLayout topRightPill;
     private TextView clockView;
 
     private LinearLayout dockSection;
@@ -121,7 +121,7 @@ public final class InputActivity extends Activity {
     private LinearLayout dockRow;
 
     private Bitmap wallScreen, wallDock;
-    private int lastDockW, lastDockH, lastLeftW, lastLeftH, lastRightW, lastRightH;
+    private int lastDockW, lastDockH, lastRightW, lastRightH;
     private final int[] focusLoc = new int[2];
 
     private final Runnable hideFullName = () -> fullName.animate().alpha(0f).setDuration(250)
@@ -338,35 +338,13 @@ public final class InputActivity extends Activity {
         fnLp.setMargins(Ui.dp(56), Ui.dp(40), 0, 0);
         root.addView(fullName, fnLp);
 
-        // Layer 4: Top chrome (left "TV Inputs" pill + right clock pill)
+        // Layer 4: Top chrome (right clock pill)
         topChrome = new FrameLayout(this);
         topChrome.setClipChildren(false);
         topChrome.setClipToPadding(false);
 
         int pillH = Ui.dp(ControlBar.HEIGHT);
         float pillR = ControlBar.HEIGHT / 2f;
-
-        topLeftPill = new LinearLayout(this);
-        topLeftPill.setOrientation(LinearLayout.HORIZONTAL);
-        topLeftPill.setGravity(Gravity.CENTER_VERTICAL);
-        topLeftPill.setPadding(Ui.dp(11), 0, Ui.dp(13), 0);
-        topLeftPill.setBackground(Glass.panel(pillR, 0x55141822));
-
-        ImageView tvIcon = new ImageView(this);
-        tvIcon.setImageResource(R.drawable.ic_tv);
-        tvIcon.setImageTintList(ColorStateList.valueOf(0xF2FFFFFF));
-        topLeftPill.addView(tvIcon, new LinearLayout.LayoutParams(Ui.dp(14), Ui.dp(14)));
-
-        TextView tvTitle = makeText(12.5f, 640, 0xF2FFFFFF);
-        tvTitle.setText("TV Inputs");
-        LinearLayout.LayoutParams ttlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        ttlp.leftMargin = Ui.dp(6);
-        topLeftPill.addView(tvTitle, ttlp);
-
-        FrameLayout.LayoutParams tllp = new FrameLayout.LayoutParams(WRAP, pillH, Gravity.TOP | Gravity.START);
-        tllp.topMargin = Ui.dp(28);
-        tllp.leftMargin = Ui.dp(28);
-        topChrome.addView(topLeftPill, tllp);
 
         topRightPill = new LinearLayout(this);
         topRightPill.setOrientation(LinearLayout.HORIZONTAL);
@@ -382,17 +360,6 @@ public final class InputActivity extends Activity {
         trlp.rightMargin = Ui.dp(28);
         topChrome.addView(topRightPill, trlp);
 
-        topLeftPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int w = r - l, h = b - t;
-            if (w > 0 && h > 0 && (w != lastLeftW || h != lastLeftH)) {
-                boolean resized = lastLeftW > 0;
-                lastLeftW = w;
-                lastLeftH = h;
-                if (resized || !(topLeftPill.getBackground() instanceof FrostDrawable)) {
-                    applyPillFrost(topLeftPill, null);
-                }
-            }
-        });
         topRightPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int w = r - l, h = b - t;
             if (w > 0 && h > 0 && (w != lastRightW || h != lastRightH)) {
@@ -455,13 +422,19 @@ public final class InputActivity extends Activity {
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             }
+            @Override
+            protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
+                return 0;
+            }
         };
         dockScroll.setClipChildren(false);
         dockScroll.setClipToPadding(false);
         dockScroll.setHorizontalScrollBarEnabled(false);
         dockScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        dockScroll.setPadding(Ui.dp(18), Ui.dp(16), Ui.dp(18), Ui.dp(16));
+        dockScroll.setPadding(Ui.dp(24), Ui.dp(19), Ui.dp(24), Ui.dp(19));
         dockScroll.setFocusable(false);
+        // Keep dockScroll above FrostDock's resting elevation (10dp - 6dp = 4dp).
+        dockScroll.setElevation(Ui.dp(6));
 
         dockRow = new LinearLayout(this);
         dockRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -494,7 +467,7 @@ public final class InputActivity extends Activity {
         cards.clear();
         int cardW = Ui.dp(122);
         int cardH = Ui.dp(72);
-        int gap = Ui.dp(14);
+        int gap = Ui.dp(22);
         final float cardRadius = Ui.dp(14);
 
         for (int i = 0; i < entries.size(); i++) {
@@ -510,6 +483,7 @@ public final class InputActivity extends Activity {
             card.setClipToPadding(false);
             card.setFocusable(true);
             card.setClickable(true);
+            card.setElevation(Ui.dp(6));
             card.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View v, Outline o) {
@@ -848,12 +822,6 @@ public final class InputActivity extends Activity {
             dockGlass.setFrost(null);
             dockGlass.setRefracted(null);
         }
-        if (topLeftPill != null) {
-            if (topLeftPill.getBackground() instanceof FrostDrawable) {
-                ((FrostDrawable) topLeftPill.getBackground()).releaseRefracted();
-            }
-            topLeftPill.setBackground(null);
-        }
         if (topRightPill != null) {
             if (topRightPill.getBackground() instanceof FrostDrawable) {
                 ((FrostDrawable) topRightPill.getBackground()).releaseRefracted();
@@ -1078,7 +1046,6 @@ public final class InputActivity extends Activity {
                 dockGlass.setFrost(wallDock);
                 dockGlass.refreshGlass();
 
-                applyPillFrost(topLeftPill, null);
                 applyPillFrost(topRightPill, null);
                 scheduleGlassBake();
             });

@@ -1,5 +1,6 @@
 package com.halo.tvhome;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -7,9 +8,15 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
@@ -42,8 +49,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * In-{@link HomeActivity} TV Inputs controller: full-screen live {@link TvView} preview behind
- * Home's wallpaper, frosted bottom HDMI dock bar, Spotify/Apple Music-style floating info card,
- * seamless fullscreen mode, and in-HDMI quick switcher with zero Activity switch or black flash.
+ * Home's wallpaper, minimalist frosted bottom HDMI dock bar, seamless fullscreen mode, and
+ * in-HDMI quick switcher with zero Activity switch or black flash.
  */
 final class InputsController {
     interface Host {
@@ -57,19 +64,11 @@ final class InputsController {
 
     private static final long NAME_MS = 2500L;
     private static final long SIGNAL_MS = 6000L;
-    private static final long PREVIEW_DEBOUNCE_MS = 260L;
+    private static final long PREVIEW_DEBOUNCE_MS = 320L;
+    private static final long LIVE_SWITCH_VEIL_MS = 260L;
 
     private static final String FAILED = "Could not open input";
     private static final String NO_SIGNAL = "No signal";
-
-    private static final int DOT_LIVE = 0xFF30D158;
-    private static final int DOT_CONNECTED = 0xFF0A84FF;
-    private static final int DOT_STANDBY = 0x80FFFFFF;
-    private static final int DOT_STANDBY_FOCUSED = 0x66000000;
-
-    private static final ColorStateList CARD_SUB_FG = new ColorStateList(
-            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-            new int[] {0xB3000000, 0xA6FFFFFF});
 
     private final Activity act;
     private final FrameLayout tvLayer;
@@ -95,6 +94,7 @@ final class InputsController {
     private int focusedIndex = -1;
     private String tunedId;
     private boolean videoLive;
+    private boolean previewVeiled;
     private String lastErrorText;
     private boolean clockRegistered;
 
@@ -102,20 +102,11 @@ final class InputsController {
     private FrameLayout overlayRoot;
 
     private FrameLayout topChrome;
-    private LinearLayout topLeftPill;
     private LinearLayout topRightPill;
     private TextView clockView;
 
     private TextView fullStatus;
     private TextView fullName;
-
-    private LinearLayout infoCard;
-    private ImageView infoIcon;
-    private TextView infoTitle;
-    private LinearLayout infoBadgePill;
-    private View infoDot;
-    private TextView infoBadgeText;
-    private TextView infoSub;
 
     private LinearLayout dockSection;
     private TextView quickHint;
@@ -128,7 +119,7 @@ final class InputsController {
     private Bitmap dockRefracted;
     private final AtomicInteger dockBakeGen = new AtomicInteger();
     private int lastDockW, lastDockH;
-    private int lastLeftW, lastLeftH, lastRightW, lastRightH, lastInfoW, lastInfoH;
+    private int lastRightW, lastRightH;
     private final int[] focusLoc = new int[2];
     private final int[] glassLoc = new int[2];
 
@@ -212,9 +203,7 @@ final class InputsController {
             dockGlass.refreshGlass();
         }
         if (dockFrost != null && !dockFrost.isRecycled()) {
-            applyPillFrost(topLeftPill);
             applyPillFrost(topRightPill);
-            applyInfoCardFrost();
             if (refracted == null) {
                 scheduleDockGlassBake();
             }
@@ -248,6 +237,7 @@ final class InputsController {
         fullscreen = false;
         quickSwitcherOpen = false;
         videoLive = false;
+        previewVeiled = false;
         lastErrorText = null;
         tunedId = null;
 
@@ -278,7 +268,6 @@ final class InputsController {
         animatePreviewIn();
 
         Inputs.Entry initial = entries.get(initialIndex);
-        updateInfoCard(initial);
         tuneTo(initial.id);
 
         if (initialIndex < cards.size()) {
@@ -322,9 +311,7 @@ final class InputsController {
         dockBakeGen.incrementAndGet();
         exitImmediate();
         ui.removeCallbacksAndMessages(null);
-        releaseFrostBackground(topLeftPill);
         releaseFrostBackground(topRightPill);
-        releaseFrostBackground(infoCard);
         if (dockGlass != null) {
             dockGlass.setFrost(null);
             dockGlass.clearRefracted();
@@ -368,13 +355,22 @@ final class InputsController {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 if (action == KeyEvent.ACTION_DOWN && !cards.isEmpty()) {
                     int cur = currentCardFocusIndex();
-                    int next = code == KeyEvent.KEYCODE_DPAD_LEFT ? cur - 1 : cur + 1;
+                    int dir = code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+                    int next = cur + dir;
                     if (next >= 0 && next < cards.size()) {
-                        View nextCard = cards.get(next).card;
+                        if (fx != null) fx.focus();
+                        if (cur >= 0 && cur < cards.size()) {
+                            cards.get(cur).card.tug(dir);
+                        }
+                        InputCard nextCard = cards.get(next).card;
+                        nextCard.prepareArrival(dir);
                         nextCard.requestFocus();
                         scrollCardIntoView(nextCard);
-                    } else if (fx != null) {
-                        fx.edge();
+                    } else {
+                        if (fx != null) fx.edge();
+                        if (cur >= 0 && cur < cards.size()) {
+                            cards.get(cur).card.nudge(dir);
+                        }
                     }
                 }
                 return true;
@@ -422,7 +418,6 @@ final class InputsController {
 
         buildTopChrome();
         buildFullscreenOverlays();
-        buildInfoCard();
         buildDockSection();
 
         overlayLayer.addView(overlayRoot, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -435,28 +430,6 @@ final class InputsController {
 
         int pillH = Ui.dp(ControlBar.HEIGHT);
         float pillR = ControlBar.HEIGHT / 2f;
-
-        topLeftPill = new LinearLayout(act);
-        topLeftPill.setOrientation(LinearLayout.HORIZONTAL);
-        topLeftPill.setGravity(Gravity.CENTER_VERTICAL);
-        topLeftPill.setPadding(Ui.dp(11), 0, Ui.dp(13), 0);
-        topLeftPill.setBackground(Glass.panel(pillR, 0x55141822));
-
-        ImageView tvIcon = new ImageView(act);
-        tvIcon.setImageResource(R.drawable.ic_tv);
-        tvIcon.setImageTintList(ColorStateList.valueOf(0xF2FFFFFF));
-        topLeftPill.addView(tvIcon, new LinearLayout.LayoutParams(Ui.dp(14), Ui.dp(14)));
-
-        TextView tvTitle = makeText(12.5f, 640, 0xF2FFFFFF);
-        tvTitle.setText("TV Inputs");
-        LinearLayout.LayoutParams ttlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        ttlp.leftMargin = Ui.dp(6);
-        topLeftPill.addView(tvTitle, ttlp);
-
-        FrameLayout.LayoutParams tllp = new FrameLayout.LayoutParams(WRAP, pillH, Gravity.TOP | Gravity.START);
-        tllp.topMargin = Ui.dp(28);
-        tllp.leftMargin = Ui.dp(28);
-        topChrome.addView(topLeftPill, tllp);
 
         topRightPill = new LinearLayout(act);
         topRightPill.setOrientation(LinearLayout.HORIZONTAL);
@@ -472,18 +445,6 @@ final class InputsController {
         trlp.rightMargin = Ui.dp(28);
         topChrome.addView(topRightPill, trlp);
 
-        topLeftPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int w = r - l, h = b - t;
-            if (w > 0 && h > 0 && (w != lastLeftW || h != lastLeftH)) {
-                boolean resized = lastLeftW > 0;
-                lastLeftW = w;
-                lastLeftH = h;
-                if (dockFrost != null && !dockFrost.isRecycled()
-                        && (resized || !(topLeftPill.getBackground() instanceof FrostDrawable))) {
-                    applyPillFrost(topLeftPill);
-                }
-            }
-        });
         topRightPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int w = r - l, h = b - t;
             if (w > 0 && h > 0 && (w != lastRightW || h != lastRightH)) {
@@ -514,90 +475,6 @@ final class InputsController {
         FrameLayout.LayoutParams fnLp = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.START);
         fnLp.setMargins(Ui.dp(28), Ui.dp(28), 0, 0);
         overlayRoot.addView(fullName, fnLp);
-    }
-
-    private void buildInfoCard() {
-        infoCard = new LinearLayout(act);
-        infoCard.setOrientation(LinearLayout.HORIZONTAL);
-        infoCard.setGravity(Gravity.CENTER_VERTICAL);
-        infoCard.setBackground(Glass.panel(18, 0x99121620));
-        infoCard.setElevation(Ui.dp(12));
-        infoCard.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(18), Ui.dp(12));
-        infoCard.setVisibility(View.GONE);
-
-        FrameLayout iconBubble = new FrameLayout(act);
-        iconBubble.setBackground(Glass.panel(18, 0x2EFFFFFF));
-        infoIcon = new ImageView(act);
-        infoIcon.setImageResource(R.drawable.ic_hdmi);
-        infoIcon.setImageTintList(ColorStateList.valueOf(0xFFFFFFFF));
-        iconBubble.addView(infoIcon, new FrameLayout.LayoutParams(Ui.dp(18), Ui.dp(18), Gravity.CENTER));
-        infoCard.addView(iconBubble, new LinearLayout.LayoutParams(Ui.dp(36), Ui.dp(36)));
-
-        LinearLayout textCol = new LinearLayout(act);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        colLp.leftMargin = Ui.dp(14);
-        infoCard.addView(textCol, colLp);
-
-        LinearLayout topLine = new LinearLayout(act);
-        topLine.setOrientation(LinearLayout.HORIZONTAL);
-        topLine.setGravity(Gravity.CENTER_VERTICAL);
-
-        infoTitle = makeText(19f, 700, 0xFFFFFFFF);
-        infoTitle.setSingleLine(true);
-        infoTitle.setEllipsize(TextUtils.TruncateAt.END);
-        infoTitle.setMaxWidth(Ui.dp(280));
-        topLine.addView(infoTitle, new LinearLayout.LayoutParams(WRAP, WRAP));
-
-        infoBadgePill = new LinearLayout(act);
-        infoBadgePill.setOrientation(LinearLayout.HORIZONTAL);
-        infoBadgePill.setGravity(Gravity.CENTER_VERTICAL);
-        infoBadgePill.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(9), Ui.dp(3));
-        infoBadgePill.setBackground(roundBg(0x2E0A84FF, Ui.dp(10)));
-
-        infoDot = new View(act);
-        infoDot.setBackground(circleDot(DOT_CONNECTED));
-        infoBadgePill.addView(infoDot, new LinearLayout.LayoutParams(Ui.dp(7), Ui.dp(7)));
-
-        infoBadgeText = makeText(10.5f, 700, 0xFFFFFFFF);
-        infoBadgeText.setLetterSpacing(0.05f);
-        LinearLayout.LayoutParams btlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        btlp.leftMargin = Ui.dp(6);
-        infoBadgePill.addView(infoBadgeText, btlp);
-
-        LinearLayout.LayoutParams bplp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        bplp.leftMargin = Ui.dp(10);
-        topLine.addView(infoBadgePill, bplp);
-
-        textCol.addView(topLine, new LinearLayout.LayoutParams(WRAP, WRAP));
-
-        infoSub = makeText(12f, 500, 0xCCFFFFFF);
-        infoSub.setSingleLine(true);
-        infoSub.setEllipsize(TextUtils.TruncateAt.END);
-        infoSub.setMaxWidth(Ui.dp(440));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        slp.topMargin = Ui.dp(3);
-        textCol.addView(infoSub, slp);
-
-        float screenDp = act.getResources().getDisplayMetrics().widthPixels / Ui.density;
-        int alignLeft = Ui.dp(Math.max(28f, GridPanel.firstIconLeftDp(screenDp)));
-        int dockHeightDp = 74 + 32; // card 74dp + dockScroll top/bottom 16dp padding
-        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM | Gravity.START);
-        iclp.leftMargin = alignLeft;
-        iclp.bottomMargin = Ui.dp(24 + dockHeightDp + 18);
-        infoCard.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int w = r - l, h = b - t;
-            if (w > 0 && h > 0 && (w != lastInfoW || h != lastInfoH)) {
-                boolean resized = lastInfoW > 0;
-                lastInfoW = w;
-                lastInfoH = h;
-                if (dockFrost != null && !dockFrost.isRecycled()
-                        && (resized || !(infoCard.getBackground() instanceof FrostDrawable))) {
-                    applyInfoCardFrost();
-                }
-            }
-        });
-        overlayRoot.addView(infoCard, iclp);
     }
 
     private void buildDockSection() {
@@ -631,7 +508,6 @@ final class InputsController {
         };
         dockWrap.setClipChildren(false);
         dockWrap.setClipToPadding(false);
-        dockWrap.setBackground(dockBackdropDrawable(Ui.dp(24)));
 
         dockGlass = new FrostDock(act);
         dockGlass.radius = Ui.dp(24);
@@ -652,12 +528,17 @@ final class InputsController {
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             }
+
+            @Override
+            protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
+                return 0;
+            }
         };
         dockScroll.setClipChildren(false);
         dockScroll.setClipToPadding(false);
         dockScroll.setHorizontalScrollBarEnabled(false);
         dockScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        dockScroll.setPadding(Ui.dp(18), Ui.dp(16), Ui.dp(18), Ui.dp(16));
+        dockScroll.setPadding(Ui.dp(24), Ui.dp(19), Ui.dp(24), Ui.dp(19));
         dockScroll.setFocusable(false);
         // Keep dockScroll above FrostDock's resting elevation (10dp - 6dp = 4dp).
         dockScroll.setElevation(Ui.dp(6));
@@ -694,80 +575,23 @@ final class InputsController {
         cards.clear();
         int cardW = Ui.dp(124);
         int cardH = Ui.dp(74);
-        int gap = Ui.dp(14);
-        final float cardRadius = Ui.dp(14);
+        int gap = Ui.dp(22);
 
         for (int i = 0; i < entries.size(); i++) {
             final int index = i;
             final Inputs.Entry entry = entries.get(i);
 
-            LinearLayout card = new LinearLayout(act);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setGravity(Gravity.CENTER);
-            card.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
-            card.setBackground(Glass.settingsCard(14));
-            card.setClipChildren(false);
-            card.setClipToPadding(false);
-            card.setFocusable(true);
-            card.setClickable(true);
-            card.setOutlineProvider(new ViewOutlineProvider() {
-                @Override
-                public void getOutline(View v, Outline o) {
-                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), cardRadius);
-                }
-            });
-
-            LinearLayout iconRow = new LinearLayout(act);
-            iconRow.setOrientation(LinearLayout.HORIZONTAL);
-            iconRow.setGravity(Gravity.CENTER);
-            iconRow.setDuplicateParentStateEnabled(true);
-
-            ImageView icon = new ImageView(act);
-            icon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
-                    ? R.drawable.ic_hdmi : R.drawable.ic_tv);
-            icon.setImageTintList(Glass.FG);
-            icon.setDuplicateParentStateEnabled(true);
-            iconRow.addView(icon, new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
-
-            View dot = new View(act);
-            dot.setBackground(circleDot(DOT_STANDBY));
-            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(Ui.dp(6), Ui.dp(6));
-            dotLp.leftMargin = Ui.dp(6);
-            iconRow.addView(dot, dotLp);
-
-            card.addView(iconRow, new LinearLayout.LayoutParams(WRAP, WRAP));
-
-            TextView label = makeText(13.5f, 680, 0xFFFFFFFF);
-            label.setTextColor(Glass.FG);
-            label.setDuplicateParentStateEnabled(true);
-            label.setText(entry.label);
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setGravity(Gravity.CENTER_HORIZONTAL);
-            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(MATCH, WRAP);
-            llp.topMargin = Ui.dp(5);
-            card.addView(label, llp);
-
-            TextView sub = makeText(10f, 540, 0xA6FFFFFF);
-            sub.setTextColor(CARD_SUB_FG);
-            sub.setDuplicateParentStateEnabled(true);
-            sub.setSingleLine(true);
-            sub.setGravity(Gravity.CENTER_HORIZONTAL);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            slp.topMargin = Ui.dp(2);
-            card.addView(sub, slp);
-
-            CardHolder holder = new CardHolder(card, dot, sub, entry);
+            InputCard card = new InputCard(act, entry);
+            CardHolder holder = new CardHolder(card, entry);
             cards.add(holder);
 
-            Glass.interactive(card, 1.13f, true, (v, f) -> onCardFocusChanged(index, f));
+            card.setOnFocusChangeListener((v, f) -> onCardFocusChanged(index, f));
             card.setOnClickListener(v -> onCardClicked(index));
 
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cardW, cardH);
             if (i < entries.size() - 1) clp.rightMargin = gap;
             dockRow.addView(card, clp);
         }
-        refreshCardStates();
     }
 
     // ---- Focus, click & tuning -------------------------------------------------------------
@@ -775,7 +599,7 @@ final class InputsController {
     private void onCardFocusChanged(int index, boolean focused) {
         if (!active || exiting || index < 0 || index >= cards.size()) return;
         final CardHolder holder = cards.get(index);
-        updateCardVisual(index, holder);
+        holder.card.setFocusedState(focused);
 
         if (dockGlass != null) {
             if (focused) {
@@ -810,12 +634,13 @@ final class InputsController {
             activeIndex = index;
             if (entry.id.equals(tunedId)) {
                 cancelPreviewTune();
-                refreshCardStates();
-                updateInfoCard(entry);
+                previewVeiled = false;
                 host.onLiveVideoChanged(videoLive);
             } else {
-                refreshCardStates();
-                updateInfoCard(entry);
+                if (videoLive && !previewVeiled) {
+                    previewVeiled = true;
+                    host.onLiveVideoChanged(false);
+                }
                 schedulePreviewTune(index);
             }
         }
@@ -887,20 +712,33 @@ final class InputsController {
     private void tuneTo(String id) {
         cancelPreviewTune();
         ui.removeCallbacks(noSignalTask);
-        boolean wasLive = videoLive;
+        boolean needsVeilDelay = videoLive && !previewVeiled;
         tunedId = id;
         videoLive = false;
+        previewVeiled = false;
         lastErrorText = null;
-        if (wasLive) host.onLiveVideoChanged(false);
-        refreshCardStates();
-
-        Inputs.Entry activeEntry = activeEntry();
-        if (!fullscreen && activeEntry != null) {
-            updateInfoCard(activeEntry);
-        }
+        if (needsVeilDelay) host.onLiveVideoChanged(false);
         fullStatus.setVisibility(View.GONE);
 
         act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (tvView == null || id == null) {
+            onSignalState(FAILED);
+            return;
+        }
+        if (needsVeilDelay) {
+            final int gen = sessionGen;
+            final String nextId = id;
+            previewTuneTask = () -> {
+                if (destroyed || !active || exiting || gen != sessionGen || !nextId.equals(tunedId)) return;
+                startTvTune(nextId);
+            };
+            ui.postDelayed(previewTuneTask, LIVE_SWITCH_VEIL_MS);
+            return;
+        }
+        startTvTune(id);
+    }
+
+    private void startTvTune(String id) {
         if (tvView == null || id == null) {
             onSignalState(FAILED);
             return;
@@ -921,12 +759,14 @@ final class InputsController {
 
         if (text == null) {
             videoLive = true;
+            previewVeiled = false;
             lastErrorText = null;
             act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             fullStatus.setVisibility(View.GONE);
             host.onLiveVideoChanged(true);
         } else {
             videoLive = false;
+            previewVeiled = false;
             lastErrorText = text;
             act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             host.onLiveVideoChanged(false);
@@ -937,9 +777,6 @@ final class InputsController {
                 fullStatus.setVisibility(View.GONE);
             }
         }
-        Inputs.Entry activeEntry = activeEntry();
-        if (activeEntry != null) updateInfoCard(activeEntry);
-        refreshCardStates();
     }
 
     // ---- Mode transitions & animations -----------------------------------------------------
@@ -958,19 +795,6 @@ final class InputsController {
                         Math.max(0f, Math.min(1f, topChrome.getAlpha()))))
                 .start();
 
-        infoCard.animate().cancel();
-        infoCard.setVisibility(View.VISIBLE);
-        infoCard.setAlpha(0f);
-        infoCard.setTranslationY(Ui.dp(22));
-        infoCard.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(420)
-                .setInterpolator(Spring.LIQUID_OPEN)
-                .setUpdateListener(a -> infoCard.setAlpha(
-                        Math.max(0f, Math.min(1f, infoCard.getAlpha()))))
-                .start();
-
         dockSection.animate().cancel();
         dockSection.setVisibility(View.VISIBLE);
         dockSection.setAlpha(0f);
@@ -980,8 +804,10 @@ final class InputsController {
                 .translationY(0f)
                 .setDuration(380)
                 .setInterpolator(Spring.LIQUID_OPEN)
-                .setUpdateListener(a -> dockSection.setAlpha(
-                        Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
+                .setUpdateListener(a -> {
+                    dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                    dockGlass.invalidate();
+                })
                 .start();
     }
 
@@ -1000,26 +826,15 @@ final class InputsController {
                 .translationY(Ui.dp(44))
                 .setDuration(280)
                 .setInterpolator(Spring.LIQUID_CLOSE)
-                .setUpdateListener(a -> dockSection.setAlpha(
-                        Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
+                .setUpdateListener(a -> {
+                    dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                    dockGlass.invalidate();
+                })
                 .withEndAction(() -> {
                     if (fullscreen && !quickSwitcherOpen) {
                         dockSection.setVisibility(View.GONE);
                         quickHint.setVisibility(View.GONE);
                     }
-                })
-                .start();
-
-        infoCard.animate().cancel();
-        infoCard.animate()
-                .alpha(0f)
-                .translationY(Ui.dp(24))
-                .setDuration(220)
-                .setInterpolator(Spring.LIQUID_CLOSE)
-                .setUpdateListener(a -> infoCard.setAlpha(
-                        Math.max(0f, Math.min(1f, infoCard.getAlpha()))))
-                .withEndAction(() -> {
-                    if (fullscreen) infoCard.setVisibility(View.GONE);
                 })
                 .start();
 
@@ -1064,10 +879,6 @@ final class InputsController {
         host.onInputsModeChanged(true, false);
         dockRow.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
 
-        Inputs.Entry cur = activeEntry();
-        if (cur != null) updateInfoCard(cur);
-        refreshCardStates();
-
         topChrome.animate().cancel();
         topChrome.setVisibility(View.VISIBLE);
         topChrome.setAlpha(0f);
@@ -1081,19 +892,6 @@ final class InputsController {
                         Math.max(0f, Math.min(1f, topChrome.getAlpha()))))
                 .start();
 
-        infoCard.animate().cancel();
-        infoCard.setVisibility(View.VISIBLE);
-        infoCard.setAlpha(0f);
-        infoCard.setTranslationY(Ui.dp(16));
-        infoCard.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(360)
-                .setInterpolator(Spring.LIQUID_OPEN)
-                .setUpdateListener(a -> infoCard.setAlpha(
-                        Math.max(0f, Math.min(1f, infoCard.getAlpha()))))
-                .start();
-
         dockSection.animate().cancel();
         dockSection.setVisibility(View.VISIBLE);
         dockSection.setAlpha(0f);
@@ -1103,8 +901,10 @@ final class InputsController {
                 .translationY(0f)
                 .setDuration(360)
                 .setInterpolator(Spring.LIQUID_OPEN)
-                .setUpdateListener(a -> dockSection.setAlpha(
-                        Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
+                .setUpdateListener(a -> {
+                    dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                    dockGlass.invalidate();
+                })
                 .start();
 
         int idx = activeIndex >= 0 && activeIndex < cards.size() ? activeIndex : 0;
@@ -1120,7 +920,6 @@ final class InputsController {
         if (!fullscreen || entries.isEmpty() || quickSwitcherOpen == open) return;
         quickSwitcherOpen = open;
         if (open) {
-            refreshCardStates();
             dockRow.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
             quickHint.setVisibility(View.VISIBLE);
             dockSection.animate().cancel();
@@ -1132,8 +931,10 @@ final class InputsController {
                     .translationY(0f)
                     .setDuration(340)
                     .setInterpolator(Spring.LIQUID_OPEN)
-                    .setUpdateListener(a -> dockSection.setAlpha(
-                            Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
+                    .setUpdateListener(a -> {
+                        dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                        dockGlass.invalidate();
+                    })
                     .start();
             int idx = activeIndex >= 0 && activeIndex < cards.size() ? activeIndex : 0;
             focusedIndex = idx;
@@ -1151,8 +952,10 @@ final class InputsController {
                     .translationY(Ui.dp(24))
                     .setDuration(200)
                     .setInterpolator(Spring.LIQUID_CLOSE)
-                    .setUpdateListener(a -> dockSection.setAlpha(
-                            Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
+                    .setUpdateListener(a -> {
+                        dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                        dockGlass.invalidate();
+                    })
                     .withEndAction(() -> {
                         if (!quickSwitcherOpen && fullscreen) {
                             dockSection.setVisibility(View.GONE);
@@ -1183,21 +986,14 @@ final class InputsController {
                     .start();
         }
 
-        infoCard.animate().cancel();
-        if (infoCard.getVisibility() == View.VISIBLE) {
-            infoCard.animate().alpha(0f).translationY(Ui.dp(24)).setDuration(220)
-                    .setInterpolator(Spring.LIQUID_CLOSE)
-                    .setUpdateListener(a -> infoCard.setAlpha(
-                            Math.max(0f, Math.min(1f, infoCard.getAlpha()))))
-                    .start();
-        }
-
         dockSection.animate().cancel();
         if (dockSection.getVisibility() == View.VISIBLE) {
             dockSection.animate().alpha(0f).translationY(Ui.dp(44)).setDuration(260)
                     .setInterpolator(Spring.LIQUID_CLOSE)
-                    .setUpdateListener(a -> dockSection.setAlpha(
-                            Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
+                    .setUpdateListener(a -> {
+                        dockSection.setAlpha(Math.max(0f, Math.min(1f, dockSection.getAlpha())));
+                        dockGlass.invalidate();
+                    })
                     .start();
         }
     }
@@ -1214,13 +1010,11 @@ final class InputsController {
         unregisterClock();
 
         topChrome.animate().cancel();
-        infoCard.animate().cancel();
         dockSection.animate().cancel();
         fullName.animate().cancel();
 
         overlayRoot.setVisibility(View.GONE);
         dockSection.setVisibility(View.GONE);
-        infoCard.setVisibility(View.GONE);
         topChrome.setVisibility(View.GONE);
         quickHint.setVisibility(View.GONE);
         fullName.setVisibility(View.GONE);
@@ -1236,7 +1030,9 @@ final class InputsController {
         abandonAudioFocus();
         tunedId = null;
         videoLive = false;
+        previewVeiled = false;
         lastErrorText = null;
+        for (CardHolder h : cards) h.card.cancelAnim();
 
         host.onLiveVideoChanged(false);
         host.onInputsModeChanged(false, false);
@@ -1249,99 +1045,6 @@ final class InputsController {
     }
 
     // ---- Visual state updates --------------------------------------------------------------
-
-    private void updateInfoCard(Inputs.Entry entry) {
-        if (entry == null) return;
-        infoIcon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
-                ? R.drawable.ic_hdmi : R.drawable.ic_tv);
-        infoTitle.setText(entry.label);
-
-        boolean sameTuned = entry.id.equals(tunedId);
-        int dotColor;
-        int pillBgColor;
-        int badgeTextColor;
-        String badgeLabel;
-        String subText;
-
-        if (videoLive && sameTuned) {
-            dotColor = DOT_LIVE;
-            pillBgColor = 0x2E30D158;
-            badgeTextColor = 0xFF69F08A;
-            badgeLabel = "LIVE";
-            subText = "Live preview \u00B7 Press OK for Fullscreen";
-        } else if (lastErrorText != null && sameTuned) {
-            if (FAILED.equals(lastErrorText)) {
-                dotColor = 0xFFFF453A;
-                pillBgColor = 0x2EFF453A;
-                badgeTextColor = 0xFFFF8A80;
-                badgeLabel = "UNAVAILABLE";
-                subText = FAILED;
-            } else if (entry.standby) {
-                dotColor = 0x99FFFFFF;
-                pillBgColor = 0x24FFFFFF;
-                badgeTextColor = 0xD9FFFFFF;
-                badgeLabel = "STANDBY";
-                subText = "No signal \u00B7 Check connected device";
-            } else {
-                dotColor = 0xFFFF9F0A;
-                pillBgColor = 0x2EFF9F0A;
-                badgeTextColor = 0xFFFFD180;
-                badgeLabel = "NO SIGNAL";
-                subText = "No signal \u00B7 Check connected device";
-            }
-        } else if (entry.standby) {
-            dotColor = 0x99FFFFFF;
-            pillBgColor = 0x24FFFFFF;
-            badgeTextColor = 0xD9FFFFFF;
-            badgeLabel = "STANDBY";
-            subText = "Connecting to " + entry.label + "\u2026";
-        } else {
-            dotColor = DOT_CONNECTED;
-            pillBgColor = 0x2E0A84FF;
-            badgeTextColor = 0xFF70B8FF;
-            badgeLabel = "CONNECTING";
-            subText = "Connecting to " + entry.label + "\u2026";
-        }
-
-        setDotColor(infoDot, dotColor);
-        if (infoBadgePill.getBackground() instanceof GradientDrawable) {
-            ((GradientDrawable) infoBadgePill.getBackground()).setColor(pillBgColor);
-        } else {
-            infoBadgePill.setBackground(roundBg(pillBgColor, Ui.dp(10)));
-        }
-        infoBadgeText.setText(badgeLabel);
-        infoBadgeText.setTextColor(badgeTextColor);
-        infoSub.setText(subText);
-    }
-
-    private void refreshCardStates() {
-        for (int i = 0; i < cards.size(); i++) {
-            updateCardVisual(i, cards.get(i));
-        }
-    }
-
-    private void updateCardVisual(int index, CardHolder holder) {
-        boolean isTuned = index == activeIndex && holder.entry.id.equals(tunedId);
-        boolean isLive = isTuned && videoLive;
-        int dotColor;
-        String state;
-        if (isLive) {
-            dotColor = DOT_LIVE;
-            state = "Live";
-        } else if (isTuned) {
-            dotColor = holder.entry.connected ? DOT_CONNECTED
-                    : (holder.card.hasFocus() ? DOT_STANDBY_FOCUSED : DOT_STANDBY);
-            state = "Active";
-        } else if (holder.entry.connected) {
-            dotColor = DOT_CONNECTED;
-            state = "Connected";
-        } else {
-            dotColor = holder.card.hasFocus() ? DOT_STANDBY_FOCUSED : DOT_STANDBY;
-            state = "Standby";
-        }
-        setDotColor(holder.dot, dotColor);
-        holder.sub.setText(state);
-    }
 
     private void showFullName(String label) {
         ui.removeCallbacks(hideFullName);
@@ -1414,6 +1117,9 @@ final class InputsController {
             if (destroyed || !active) return;
             int scrollW = dockScroll.getWidth();
             if (scrollW <= 0) return;
+            int contentW = dockRow.getWidth() + dockScroll.getPaddingLeft() + dockScroll.getPaddingRight();
+            int maxScroll = Math.max(0, contentW - scrollW);
+            if (maxScroll <= 0) return;
             int pad = Ui.dp(24);
             int left = dockRow.getLeft() + card.getLeft();
             int right = dockRow.getLeft() + card.getRight();
@@ -1422,7 +1128,7 @@ final class InputsController {
             if (left - pad < curScroll) {
                 target = Math.max(0, left - pad);
             } else if (right + pad > curScroll + scrollW) {
-                target = right + pad - scrollW;
+                target = Math.min(maxScroll, right + pad - scrollW);
             }
             if (target != curScroll) {
                 dockScroll.smoothScrollTo(target, 0);
@@ -1458,26 +1164,6 @@ final class InputsController {
             fd.bakeRefractionAsync(snap, pillOptics);
         }
         pill.setBackground(fd);
-        if (oldBg instanceof FrostDrawable) {
-            ((FrostDrawable) oldBg).releaseRefracted();
-        }
-    }
-
-    private void applyInfoCardFrost() {
-        if (destroyed || infoCard == null || dockFrost == null || dockFrost.isRecycled()) return;
-        Drawable oldBg = infoCard.getBackground();
-        float r = Ui.dp(18);
-        int cl = GlassConfig.clarity();
-        Bitmap snap = GlassConfig.lighterMode() ? null : dockFrost;
-        GlassOptics cardOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
-        int washTop = GlassConfig.panelWashTop(cl);
-        int washBottom = GlassConfig.panelWashBottom(cl);
-        FrostDrawable fd = new FrostDrawable(infoCard, snap, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), cardOptics);
-        if (snap != null) {
-            fd.bakeRefractionAsync(snap, cardOptics);
-        }
-        infoCard.setBackground(fd);
         if (oldBg instanceof FrostDrawable) {
             ((FrostDrawable) oldBg).releaseRefracted();
         }
@@ -1555,45 +1241,179 @@ final class InputsController {
         return v;
     }
 
-    private static GradientDrawable dockBackdropDrawable(float radiusPx) {
-        GradientDrawable d = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0x58121622, 0x720D111B});
-        d.setCornerRadius(radiusPx);
-        return d;
+    private static int blendColor(int from, int to, float t) {
+        float c = Math.max(0f, Math.min(1f, t));
+        int a = Math.round(Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * c);
+        int r = Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * c);
+        int g = Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * c);
+        int b = Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * c);
+        return Color.argb(a, r, g, b);
     }
 
-    private static GradientDrawable roundBg(int color, float radius) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(radius);
-        return d;
-    }
+    /**
+     * tvOS-style input card matching {@link AppTile}: resting positive elevation above the dock,
+     * zero-allocation {@code onDraw} rounded glass surface, lockstep background + foreground
+     * focus transition (no StateListDrawable crossfade flash), and spring lift/pull/nudge.
+     */
+    private final class InputCard extends LinearLayout {
+        private static final int FG_IDLE = 0xFFFFFFFF;
+        private static final int FG_FOCUSED = 0xFF101318;
 
-    private static GradientDrawable circleDot(int color) {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(color);
-        return d;
-    }
+        private final float radius = Ui.dp(14);
+        private final Paint idleFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint idleSheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint idleRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint focusFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint focusRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final ImageView icon;
+        private final TextView label;
+        private float glow;
+        private ValueAnimator glowAnim;
 
-    private static void setDotColor(View dot, int color) {
-        if (dot.getBackground() instanceof GradientDrawable) {
-            ((GradientDrawable) dot.getBackground()).setColor(color);
-        } else {
-            dot.setBackground(circleDot(color));
+        InputCard(Context c, Inputs.Entry entry) {
+            super(c);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
+            setWillNotDraw(false);
+            setClipChildren(false);
+            setClipToPadding(false);
+            setFocusable(true);
+            setClickable(true);
+            setElevation(Ui.dp(6));
+            setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, Outline o) {
+                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
+                }
+            });
+
+            idleRim.setStyle(Paint.Style.STROKE);
+            idleRim.setStrokeWidth(Math.max(1f, Ui.dp(0.75f)));
+            focusRim.setStyle(Paint.Style.STROKE);
+            focusRim.setStrokeWidth(Math.max(1f, Ui.dp(0.75f)));
+
+            icon = new ImageView(c);
+            icon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
+                    ? R.drawable.ic_hdmi : R.drawable.ic_tv);
+            icon.setImageTintList(ColorStateList.valueOf(FG_IDLE));
+            addView(icon, new LayoutParams(Ui.dp(24), Ui.dp(24)));
+
+            label = makeText(14f, 680, FG_IDLE);
+            label.setText(entry.label);
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER_HORIZONTAL);
+            LayoutParams llp = new LayoutParams(MATCH, WRAP);
+            llp.topMargin = Ui.dp(7);
+            addView(label, llp);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int ow, int oh) {
+            if (w <= 0 || h <= 0) return;
+            idleFill.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[] {0x70161B26, 0x8810141E}, null, Shader.TileMode.CLAMP));
+            idleSheen.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[] {0x24FFFFFF, 0x00FFFFFF, 0x00FFFFFF},
+                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            idleRim.setShader(new LinearGradient(0, 0, w * 0.45f, h,
+                    new int[] {0x73FFFFFF, 0x26FFFFFF, 0x33000000},
+                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            focusFill.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[] {0xFFFFFFFF, 0xFFF2F4FA}, null, Shader.TileMode.CLAMP));
+            focusRim.setShader(new LinearGradient(0, 0, w * 0.45f, h,
+                    new int[] {0xF2FFFFFF, 0x55FFFFFF, 0x99FFFFFF},
+                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float g = Math.max(0f, Math.min(1f, glow));
+            rect.set(0, 0, w, h);
+            if (g < 1f) {
+                int a = Math.round(255 * (1f - g));
+                idleFill.setAlpha(a);
+                idleSheen.setAlpha(a);
+                c.drawRoundRect(rect, radius, radius, idleFill);
+                c.drawRoundRect(rect, radius, radius, idleSheen);
+            }
+            if (g > 0f) {
+                focusFill.setAlpha(Math.round(255 * g));
+                c.drawRoundRect(rect, radius, radius, focusFill);
+            }
+            float in = idleRim.getStrokeWidth() * 0.5f;
+            rect.inset(in, in);
+            if (g < 1f) {
+                idleRim.setAlpha(Math.round(255 * (1f - g)));
+                c.drawRoundRect(rect, radius, radius, idleRim);
+            }
+            if (g > 0f) {
+                focusRim.setAlpha(Math.round(255 * g));
+                c.drawRoundRect(rect, radius, radius, focusRim);
+            }
+        }
+
+        void prepareArrival(int dir) {
+            setTranslationX(-dir * Ui.dp(4));
+        }
+
+        void tug(int dir) {
+            setTranslationX(dir * Ui.dp(4));
+        }
+
+        void nudge(int dir) {
+            animate().cancel();
+            animate().translationX(dir * Ui.dp(6)).setDuration(80).setInterpolator(AppTile.EASE)
+                    .withEndAction(() -> animate().translationX(0f).setDuration(320)
+                            .setInterpolator(new Spring(0.45f, 4f)).start())
+                    .start();
+        }
+
+        void setFocusedState(boolean focused) {
+            boolean light = GlassConfig.lighterMode();
+            animate().cancel();
+            animate()
+                    .scaleX(focused ? 1.13f : 1f)
+                    .scaleY(focused ? 1.13f : 1f)
+                    .translationZ(focused ? Ui.dp(14) : 0f)
+                    .translationX(0f)
+                    .setDuration(light ? 140 : (focused ? 300 : 260))
+                    .setInterpolator(Spring.FOCUS)
+                    .start();
+
+            if (glowAnim != null) glowAnim.cancel();
+            glowAnim = ValueAnimator.ofFloat(glow, focused ? 1f : 0f);
+            glowAnim.setDuration(light ? 100 : (focused ? 180 : 140));
+            glowAnim.setInterpolator(AppTile.EASE);
+            glowAnim.addUpdateListener(a -> {
+                glow = (float) a.getAnimatedValue();
+                int fg = blendColor(FG_IDLE, FG_FOCUSED, glow);
+                icon.setImageTintList(ColorStateList.valueOf(fg));
+                label.setTextColor(fg);
+                invalidate();
+            });
+            glowAnim.start();
+        }
+
+        void cancelAnim() {
+            animate().cancel();
+            if (glowAnim != null) {
+                glowAnim.cancel();
+                glowAnim = null;
+            }
         }
     }
 
     private static final class CardHolder {
-        final LinearLayout card;
-        final View dot;
-        final TextView sub;
+        final InputCard card;
         final Inputs.Entry entry;
 
-        CardHolder(LinearLayout card, View dot, TextView sub, Inputs.Entry entry) {
+        CardHolder(InputCard card, Inputs.Entry entry) {
             this.card = card;
-            this.dot = dot;
-            this.sub = sub;
             this.entry = entry;
         }
     }
