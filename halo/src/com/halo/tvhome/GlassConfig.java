@@ -11,9 +11,13 @@ final class GlassConfig {
     static final String PREF_GLASS_ICONS = "glass_icons";
     static final String PREF_GLASS_ICONS_STAY = "glass_icons_stay";
     static final String PREF_CLOCK_FORMAT = "clock_format";
+    static final String PREF_BEND_MODE = "glass_bend_mode";
+    static final String PREF_RIM_MIRROR = "glass_rim_mirror";
+    static final String PREF_SPRING_PHYSICS = "glass_spring_physics";
 
     static final String[] CLARITY_LABELS = {"Frosted", "Soft", "Balanced", "Clear", "Very Clear"};
     static final String[] CLOCK_LABELS = {"System default", "12 hour", "24 hour"};
+    static final String[] BEND_MODE_LABELS = {"Edge Lens", "Bezel Dome", "Radial Card"};
 
     private static final float[] SATURATION = {1.55f, 1.65f, 1.75f, 1.85f, 1.92f};
     private static final float[] BRIGHTNESS = {1.08f, 1.08f, 1.07f, 1.06f, 1.05f};
@@ -46,6 +50,9 @@ final class GlassConfig {
     private static boolean glassIcons = false;
     private static boolean glassIconsStay = false;
     private static int clockFormat = 0;
+    private static int bendModeIndex = 0;
+    private static boolean rimMirror = true;
+    private static boolean springPhysics = true;
 
     static void init(SharedPreferences p) {
         prefs = p;
@@ -57,6 +64,9 @@ final class GlassConfig {
         glassIcons = p.getBoolean(PREF_GLASS_ICONS, false);
         glassIconsStay = p.getBoolean(PREF_GLASS_ICONS_STAY, false);
         clockFormat = clampClock(p.getInt(PREF_CLOCK_FORMAT, 0));
+        bendModeIndex = clampBendMode(p.getInt(PREF_BEND_MODE, 0));
+        rimMirror = p.getBoolean(PREF_RIM_MIRROR, true);
+        springPhysics = p.getBoolean(PREF_SPRING_PHYSICS, true);
     }
 
     private static int clampClarity(int v) {
@@ -68,6 +78,10 @@ final class GlassConfig {
     }
 
     private static int clampClock(int v) {
+        return v < 0 ? 0 : (v > 2 ? 2 : v);
+    }
+
+    private static int clampBendMode(int v) {
         return v < 0 ? 0 : (v > 2 ? 2 : v);
     }
 
@@ -136,6 +150,45 @@ final class GlassConfig {
     static void setClockFormat(int v) {
         clockFormat = clampClock(v);
         if (prefs != null) prefs.edit().putInt(PREF_CLOCK_FORMAT, clockFormat).apply();
+    }
+
+    static int bendModeIndex() {
+        return bendModeIndex;
+    }
+
+    static void setBendModeIndex(int v) {
+        bendModeIndex = clampBendMode(v);
+        if (prefs != null) prefs.edit().putInt(PREF_BEND_MODE, bendModeIndex).apply();
+    }
+
+    static GlassOptics.BendMode bendMode() {
+        switch (bendModeIndex) {
+            case 1: return GlassOptics.BendMode.BEZEL;
+            case 2: return GlassOptics.BendMode.RADIAL;
+            default: return GlassOptics.BendMode.EDGE;
+        }
+    }
+
+    static String bendModeLabel(int idx) {
+        return BEND_MODE_LABELS[clampBendMode(idx)];
+    }
+
+    static boolean rimMirror() {
+        return rimMirror;
+    }
+
+    static void setRimMirror(boolean on) {
+        rimMirror = on;
+        if (prefs != null) prefs.edit().putBoolean(PREF_RIM_MIRROR, on).apply();
+    }
+
+    static boolean springPhysics() {
+        return springPhysics;
+    }
+
+    static void setSpringPhysics(boolean on) {
+        springPhysics = on;
+        if (prefs != null) prefs.edit().putBoolean(PREF_SPRING_PHYSICS, on).apply();
     }
 
     static float saturation(int clarity) {
