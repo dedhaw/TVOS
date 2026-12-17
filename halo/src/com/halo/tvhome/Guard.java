@@ -9,14 +9,16 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
@@ -64,7 +66,8 @@ public final class Guard extends AccessibilityService {
     private static final String AMAZON_HOME = "com.amazon.tv.launcher.ui.HomeActivity_vNext";
     private static final String HOME_STARTER = "com.amazon.firehomestarter";
     private static final String PROFILE_PICKER = "com.amazon.ftv.profilepicker";
-    private static final long COVER_MAX_MS = 1500;
+    private static final long COVER_MAX_MS = 900;
+    private static final int COVER_FALLBACK_COLOR = 0xFF10141E;
     private static final long LAUNCH_FALLBACK_MS = 150;
     private static final long SHOWN_DELAY_MS = Build.VERSION.SDK_INT >= 34 ? 300 : 0;
     /** Ours normally resumes before the screen-on broadcast; this only waits for a late resume. */
@@ -72,6 +75,7 @@ public final class Guard extends AccessibilityService {
     private static final int TRACE_SIZE = 40;
 
     private static volatile boolean paused;
+    private static volatile Bitmap coverBackdrop;
     private static Guard running;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -101,6 +105,18 @@ public final class Guard extends AccessibilityService {
             }
         }
     };
+
+    /** Sets a pre-blurred wallpaper backdrop for the cover overlay so it avoids black flashes. */
+    static void setCoverBackdrop(Bitmap b) {
+        Guard g = running;
+        if (g != null) {
+            g.handler.post(() -> g.applyCoverBackdrop(b));
+        } else {
+            Bitmap old = coverBackdrop;
+            coverBackdrop = b;
+            if (old != null && old != b && !old.isRecycled()) old.recycle();
+        }
+    }
 
     /** Lets Amazon's home stay on screen until the user leaves it. */
     static void pause() {
@@ -165,10 +181,11 @@ public final class Guard extends AccessibilityService {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.OPAQUE);
+                PixelFormat.TRANSLUCENT);
         lp.windowAnimations = 0;
-        ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(view, lp);
         cover = view;
+        applyCoverBackground(coverBackdrop);
+        ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(view, lp);
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
         Filter.watch(this);
     }
@@ -183,7 +200,12 @@ public final class Guard extends AccessibilityService {
             unregisterReceiver(screenOn);
         } catch (IllegalArgumentException ignored) {
         }
-        if (cover != null) ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(cover);
+        if (cover != null) {
+            cover.animate().cancel();
+            cover.setBackground(null);
+            ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(cover);
+            cover = null;
+        }
         if (running == this) running = null;
         super.onDestroy();
     }
@@ -294,10 +316,42 @@ public final class Guard extends AccessibilityService {
         handler.postDelayed(launch, LAUNCH_FALLBACK_MS);
     }
 
+    private void applyCoverBackdrop(Bitmap b) {
+        if (running != this) {
+            if (b != null && b != coverBackdrop && !b.isRecycled()) b.recycle();
+            return;
+        }
+        final Bitmap old = coverBackdrop;
+        coverBackdrop = b;
+        applyCoverBackground(b);
+        if (old != null && old != b && !old.isRecycled()) {
+            if (cover != null && cover.isAttachedToWindow()) {
+                cover.post(() -> {
+                    if (old != coverBackdrop && !old.isRecycled()) old.recycle();
+                });
+            } else {
+                old.recycle();
+            }
+        }
+    }
+
+    private void applyCoverBackground(Bitmap b) {
+        if (cover == null) return;
+        if (b != null && !b.isRecycled()) {
+            BitmapDrawable drawable = new BitmapDrawable(getResources(), b);
+            drawable.setGravity(Gravity.FILL);
+            cover.setBackground(drawable);
+        } else {
+            cover.setBackgroundColor(COVER_FALLBACK_COLOR);
+        }
+    }
+
     /** The overlay window exists from service start; a GONE root keeps its surface hidden. */
     private void cover() {
         if (cover == null) return;
-        cover.setBackgroundColor(Color.BLACK);
+        cover.animate().cancel();
+        cover.setAlpha(1f);
+        applyCoverBackground(coverBackdrop);
         cover.setVisibility(View.VISIBLE);
         handler.removeCallbacks(uncover);
         handler.postDelayed(uncover, COVER_MAX_MS);
@@ -306,7 +360,14 @@ public final class Guard extends AccessibilityService {
     private void uncover() {
         clearPreDraw();
         handler.removeCallbacks(uncover);
-        if (cover != null) cover.setVisibility(View.GONE);
+        if (cover == null || cover.getVisibility() != View.VISIBLE) return;
+        cover.animate().cancel();
+        cover.animate().alpha(0f).setDuration(140).withEndAction(() -> {
+            if (cover != null) {
+                cover.setVisibility(View.GONE);
+                cover.setAlpha(1f);
+            }
+        }).start();
     }
 
     /**

@@ -48,7 +48,7 @@ public class HomeActivity extends Activity
     private final List<AppEntry> apps = new ArrayList<>();
     private final Map<String, AppTile> tiles = new HashMap<>();
 
-    private FrameLayout root, content;
+    private FrameLayout root, content, tvLayer, inputsOverlay;
     /** Sharp-ish wallpaper underneath; the frosted, dimmed copy on top fades in over the grid. */
     private ImageView bgSharp, bgFrost;
     private VideoBackdrop videoBg;
@@ -60,7 +60,7 @@ public class HomeActivity extends Activity
     private Runnable pendingCrossfade;
     private Bitmap pendingCrossfadeBmp;
     private int lastDockL, lastDockT, lastDockW, lastDockH;
-    private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
+    private int lastWeatherW, lastWeatherH, lastInputsPillL, lastInputsPillW, lastInputsPillH, lastBarW, lastBarH;
     private boolean barExpanded;
     private final java.util.concurrent.atomic.AtomicInteger glassGen =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -71,7 +71,7 @@ public class HomeActivity extends Activity
     private GridPanel grid;
     private NowPlayingCard nowPlaying;
     private ControlBar controlBar;
-    private LinearLayout weather;
+    private LinearLayout topLeftRow, weather, inputsPill;
     private ImageView weatherIcon;
     private TextView weatherTemp;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -88,6 +88,9 @@ public class HomeActivity extends Activity
     private AppMenu appMenu;
     private WeatherPanel weatherPanel;
     private HomeSettings homeSettings;
+    private InputsController inputs;
+    private boolean inputsActive, inputsFullscreen, inputsLive;
+    private View inputsReturn;
     /** Package last opened from Halo: Android protects it as the "previous" app. */
     private String lastLaunched;
 
@@ -150,11 +153,13 @@ public class HomeActivity extends Activity
         unregisterReceiver(ticks);
         if (fx != null) fx.release();
         if (videoBg != null) videoBg.pause();
+        if (inputs != null) inputs.onDestroy();
         if (grid != null && grid.dock != null) {
             grid.dock.setFrost(null);
             grid.dock.clearRefracted();
         }
         releaseFrostBackground(weather);
+        releaseFrostBackground(inputsPill);
         releaseFrostBackground(controlBar);
         if (bgSharp != null) bgSharp.setImageDrawable(null);
         if (bgFrost != null) bgFrost.setImageDrawable(null);
@@ -205,6 +210,7 @@ public class HomeActivity extends Activity
         ui.removeCallbacks(weatherTick);
         ui.removeCallbacks(rotateTick);
         nowPlaying.stop();
+        if (inputs != null) inputs.onStop();
         super.onStop();
     }
 
@@ -216,8 +222,16 @@ public class HomeActivity extends Activity
         Filter.wake(this);
         updateClock();
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
+        if (inputsActive && (inputs == null || !inputs.isActive())) {
+            restoreHomeFromInputsImmediate();
+        }
         if (dirty) reload();
         syncVideo();
+        if (root != null) {
+            root.postOnAnimation(() -> {
+                if (inFront) Guard.shown();
+            });
+        }
     }
 
     @Override
@@ -239,7 +253,7 @@ public class HomeActivity extends Activity
     @Override
     public void onEnterAnimationComplete() {
         super.onEnterAnimationComplete();
-        Guard.shown();
+        if (inFront) Guard.shown();
     }
 
     @Override
@@ -247,6 +261,10 @@ public class HomeActivity extends Activity
         super.onNewIntent(intent);
         if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", "Coast"));
         // Home pressed while already home: close everything and go back to the top, like tvOS.
+        if (inputs != null && inputs.isActive()) {
+            restoreHomeFromInputsImmediate();
+            inputs.exitImmediate();
+        }
         menu.hide(false);
         appMenu.hide();
         weatherPanel.hide();
@@ -256,14 +274,23 @@ public class HomeActivity extends Activity
         if (moving != null) endMove();
         setMainFocus(true);
         focusFirst();
+        if (root != null) {
+            root.postOnAnimation(() -> {
+                if (inFront) Guard.shown();
+            });
+        }
     }
 
     // ---- views ---------------------------------------------------------------------------
 
     private void buildViews() {
         root = new FrameLayout(this);
-        getWindow().setBackgroundDrawable(null);  // the opaque wallpaper covers everything
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        getWindow().setFormat(android.graphics.PixelFormat.TRANSLUCENT);
         root.setClipChildren(false);
+
+        tvLayer = new FrameLayout(this);
+        root.addView(tvLayer, match());
 
         bgSharp = backdrop();
         videoBg = new VideoBackdrop(this);
@@ -317,6 +344,13 @@ public class HomeActivity extends Activity
         root.addView(controlBar, clp);
         nowPlaying.setUpTarget(controlBar.buttons[ControlBar.PROFILE]);
 
+        // Top-left pills: weather (if shown) + TV Inputs pill, hugging each other at 28dp from top-left.
+        topLeftRow = new LinearLayout(this);
+        topLeftRow.setOrientation(LinearLayout.HORIZONTAL);
+        topLeftRow.setGravity(Gravity.CENTER_VERTICAL);
+        topLeftRow.setClipChildren(false);
+        topLeftRow.setClipToPadding(false);
+
         // Weather, top left, level with the capsule: icon, temperature, conditions.
         // A glass pill matching the top-right capsule: just the conditions icon and temperature.
         weather = new LinearLayout(this);
@@ -334,7 +368,7 @@ public class HomeActivity extends Activity
         LinearLayout.LayoutParams wt = new LinearLayout.LayoutParams(-2, -2);
         wt.leftMargin = Ui.dp(6);
         weather.addView(weatherTemp, wt);
-        weather.setVisibility(View.INVISIBLE);
+        weather.setVisibility(View.GONE);
         // Selectable: lifts with a lit-glass highlight; OK opens the forecast.
         weather.setFocusable(true);
         android.graphics.drawable.StateListDrawable wf = new android.graphics.drawable.StateListDrawable();
@@ -345,17 +379,57 @@ public class HomeActivity extends Activity
         weather.setOnFocusChangeListener((v, f) -> v.animate().scaleX(f ? 1.08f : 1f).scaleY(f ? 1.08f : 1f)
                 .setDuration(300).setInterpolator(Spring.FOCUS).start());
         weather.setOnClickListener(v -> openWeather());
-        FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                Ui.dp(ControlBar.HEIGHT), Gravity.TOP | Gravity.START);
-        wlp.topMargin = Ui.dp(28);
-        wlp.leftMargin = Ui.dp(28);
-        root.addView(weather, wlp);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(ControlBar.HEIGHT));
+        wlp.rightMargin = Ui.dp(10);
+        topLeftRow.addView(weather, wlp);
         weather.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
             int w = right - left, h = bottom - top;
             if (w > 0 && h > 0 && (w != lastWeatherW || h != lastWeatherH)) {
                 rebuildGlass();
             }
         });
+
+        inputsPill = new LinearLayout(this);
+        inputsPill.setOrientation(LinearLayout.HORIZONTAL);
+        inputsPill.setGravity(Gravity.CENTER_VERTICAL);
+        inputsPill.setPadding(Ui.dp(11), 0, Ui.dp(13), 0);
+        ImageView ipIcon = new ImageView(this);
+        ipIcon.setImageResource(R.drawable.ic_tv);
+        ipIcon.setImageTintList(android.content.res.ColorStateList.valueOf(0xF2FFFFFF));
+        inputsPill.addView(ipIcon, new LinearLayout.LayoutParams(Ui.dp(13.5f), Ui.dp(13.5f)));
+        TextView ipLabel = new TextView(this);
+        ipLabel.setText("TV Inputs");
+        ipLabel.setTextSize(12.5f);
+        ipLabel.setTypeface(Ui.font(640));
+        ipLabel.setTextColor(0xF2FFFFFF);
+        ipLabel.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams ipl = new LinearLayout.LayoutParams(-2, -2);
+        ipl.leftMargin = Ui.dp(6);
+        inputsPill.addView(ipLabel, ipl);
+        inputsPill.setFocusable(true);
+        android.graphics.drawable.StateListDrawable ipf = new android.graphics.drawable.StateListDrawable();
+        ipf.addState(new int[] {android.R.attr.state_focused}, Glass.glassLit(ControlBar.HEIGHT / 2f));
+        ipf.setEnterFadeDuration(120);
+        ipf.setExitFadeDuration(120);
+        inputsPill.setForeground(ipf);
+        inputsPill.setOnFocusChangeListener((v, f) -> v.animate().scaleX(f ? 1.08f : 1f).scaleY(f ? 1.08f : 1f)
+                .setDuration(300).setInterpolator(Spring.FOCUS).start());
+        inputsPill.setOnClickListener(v -> openInputs());
+        topLeftRow.addView(inputsPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(ControlBar.HEIGHT)));
+        inputsPill.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            int w = right - left, h = bottom - top;
+            if (w > 0 && h > 0 && (left != lastInputsPillL || w != lastInputsPillW || h != lastInputsPillH)) {
+                rebuildGlass();
+            }
+        });
+
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        tlp.topMargin = Ui.dp(28);
+        tlp.leftMargin = Ui.dp(28);
+        root.addView(topLeftRow, tlp);
         showWeather(Weather.cached(this));
 
         moveHint = new TextView(this);
@@ -370,6 +444,12 @@ public class HomeActivity extends Activity
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         mlp.bottomMargin = Ui.dp(28);
         root.addView(moveHint, mlp);
+
+        inputsOverlay = new FrameLayout(this);
+        inputsOverlay.setClipChildren(false);
+        inputsOverlay.setClipToPadding(false);
+        root.addView(inputsOverlay, match());
+        inputs = new InputsController(this, tvLayer, inputsOverlay, fx, inputsHost);
 
         dropdown = new Dropdown(this);
         root.addView(dropdown, match());
@@ -429,7 +509,7 @@ public class HomeActivity extends Activity
             barExpanded = inBar;
             controlBar.setExpanded(inBar);
             if (newV instanceof AppTile) onTileFocused((AppTile) newV);
-            else if (newV != null && (isInside(newV, nowPlaying) || isInside(newV, controlBar))) setRow(0);
+            else if (newV != null && (isInside(newV, nowPlaying) || isInside(newV, controlBar) || isInside(newV, topLeftRow))) setRow(0);
         });
         setContentView(root);
     }
@@ -462,10 +542,10 @@ public class HomeActivity extends Activity
      * with baked crystal pill lenses when available.
      */
     private void setGlass(Bitmap frost) {
-        setGlass(frost, null, null);
+        setGlass(frost, null, null, null);
     }
 
-    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap barLens) {
+    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap inputsPillLens, Bitmap barLens) {
         grid.dock.setFrost(frost);
         // The top pills are Apple's *clear* glass: the backdrop shows through almost unchanged
         // (a whisper of darkening), with a bright rim catching the light.
@@ -480,17 +560,23 @@ public class HomeActivity extends Activity
         int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
         int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
         android.graphics.drawable.Drawable oldW = weather.getBackground();
+        android.graphics.drawable.Drawable oldIp = inputsPill.getBackground();
         android.graphics.drawable.Drawable oldB = controlBar.getBackground();
         FrostDrawable wfd = new FrostDrawable(weather, sharp, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
         wfd.setRefracted(weatherLens);
         weather.setBackground(wfd);
+        FrostDrawable ipfd = new FrostDrawable(inputsPill, sharp, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
+        ipfd.setRefracted(inputsPillLens);
+        inputsPill.setBackground(ipfd);
         FrostDrawable bfd = new FrostDrawable(controlBar, sharp, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
         bfd.setRefracted(barLens);
         controlBar.setBackground(bfd);
         controlBar.getBackground().setAlpha(bgAlpha);
         if (oldW instanceof FrostDrawable) ((FrostDrawable) oldW).releaseRefracted();
+        if (oldIp instanceof FrostDrawable) ((FrostDrawable) oldIp).releaseRefracted();
         if (oldB instanceof FrostDrawable) ((FrostDrawable) oldB).releaseRefracted();
     }
 
@@ -511,11 +597,23 @@ public class HomeActivity extends Activity
             lastDockW = dockW;
             lastDockH = dockH;
         }
-        final int weatherLeft = weather.getLeft(), weatherTop = weather.getTop();
-        final int weatherW = weather.getWidth(), weatherH = weather.getHeight();
+        final int weatherLeft = topLeftRow.getLeft() + weather.getLeft();
+        final int weatherTop = topLeftRow.getTop() + weather.getTop();
+        final int weatherW = weather.getVisibility() == View.VISIBLE ? weather.getWidth() : 0;
+        final int weatherH = weather.getVisibility() == View.VISIBLE ? weather.getHeight() : 0;
         if (weatherW > 0 && weatherH > 0) {
             lastWeatherW = weatherW;
             lastWeatherH = weatherH;
+        }
+        final int ipLocalL = inputsPill.getLeft();
+        final int inputsPillLeft = topLeftRow.getLeft() + ipLocalL;
+        final int inputsPillTop = topLeftRow.getTop() + inputsPill.getTop();
+        final int inputsPillW = inputsPill.getVisibility() == View.VISIBLE ? inputsPill.getWidth() : 0;
+        final int inputsPillH = inputsPill.getVisibility() == View.VISIBLE ? inputsPill.getHeight() : 0;
+        if (inputsPillW > 0 && inputsPillH > 0) {
+            lastInputsPillL = ipLocalL;
+            lastInputsPillW = inputsPillW;
+            lastInputsPillH = inputsPillH;
         }
         final boolean barRest = isBarAtRest();
         final int barLeft = controlBar.getLeft(), barTop = controlBar.getTop();
@@ -538,6 +636,7 @@ public class HomeActivity extends Activity
             Bitmap dock = Art.toScreen(Art.dockBlur(srcFinal, cl), dm);
             Bitmap refracted = null;
             Bitmap wLens = null;
+            Bitmap ipLens = null;
             Bitmap bLens = null;
             if (doRefract) {
                 if (dockW > 0 && dockH > 0) {
@@ -555,6 +654,13 @@ public class HomeActivity extends Activity
                     } catch (Exception ignored) {
                     }
                 }
+                if (inputsPillW > 0 && inputsPillH > 0) {
+                    try {
+                        ipLens = LiquidGlass.bakeSurface(srcFinal, dock, inputsPillLeft, inputsPillTop,
+                                inputsPillW, inputsPillH, pillR, cl, true, disp);
+                    } catch (Exception ignored) {
+                    }
+                }
                 if (barW > 0 && barH > 0) {
                     try {
                         bLens = LiquidGlass.bakeSurface(srcFinal, dock, barLeft, barTop,
@@ -565,20 +671,23 @@ public class HomeActivity extends Activity
             }
             final Bitmap refractedFinal = refracted;
             final Bitmap wLensFinal = wLens;
+            final Bitmap ipLensFinal = ipLens;
             final Bitmap bLensFinal = bLens;
             ui.post(() -> {
                 if (gen != glassGen.get() || isDestroyed() || isFinishing()) {
                     if (dock != null && dock != srcFinal && !dock.isRecycled()) dock.recycle();
                     if (refractedFinal != null && !refractedFinal.isRecycled()) refractedFinal.recycle();
                     if (wLensFinal != null && !wLensFinal.isRecycled()) wLensFinal.recycle();
+                    if (ipLensFinal != null && !ipLensFinal.isRecycled()) ipLensFinal.recycle();
                     if (bLensFinal != null && !bLensFinal.isRecycled()) bLensFinal.recycle();
                     return;
                 }
                 final Bitmap prevDock = wallpaperDock;
                 wallpaperDock = dock;
-                setGlass(dock, wLensFinal, bLensFinal);
+                setGlass(dock, wLensFinal, ipLensFinal, bLensFinal);
                 grid.dock.setRefracted(refractedFinal);
                 grid.dock.refreshGlass();
+                if (inputs != null) inputs.setGlassFrost(dock, null);
                 if (prevDock != null && prevDock != dock && prevDock != srcFinal
                         && !isBitmapReferenced(prevDock) && !prevDock.isRecycled()) {
                     grid.dock.post(() -> {
@@ -593,9 +702,10 @@ public class HomeActivity extends Activity
 
     /** Applies the weather pill visibility + interval + format after a settings change. */
     private void applyWeatherSettings(boolean refetch) {
-        weather.setVisibility(Weather.isShown(this) ? View.VISIBLE : View.INVISIBLE);
+        weather.setVisibility(Weather.isShown(this) ? View.VISIBLE : View.GONE);
         Weather.Now n = Weather.cached(this);
         if (n != null) showWeather(n);
+        linkWeather();
         if (refetch) refreshWeather();
     }
 
@@ -625,18 +735,23 @@ public class HomeActivity extends Activity
         });
     }
 
-    /** Left from the first capsule button reaches the weather pill, and right comes back. */
+    /** Left from the first capsule button reaches the inputs/weather pills, and right comes back. */
     private void linkWeather() {
         if (weather.getId() == View.NO_ID) weather.setId(View.generateViewId());
+        if (inputsPill.getId() == View.NO_ID) inputsPill.setId(View.generateViewId());
         View first = null;
         for (View b : controlBar.buttons) {
             if (b == null) continue;
             if (b.getId() == View.NO_ID) b.setId(View.generateViewId());
             if (b.getVisibility() == View.VISIBLE && b.isShown() && (first == null || b.getLeft() + ((View) b.getParent()).getLeft() < first.getLeft() + ((View) first.getParent()).getLeft())) first = b;
         }
+        boolean showW = weather.getVisibility() == View.VISIBLE;
+        boolean showIp = inputsPill.getVisibility() == View.VISIBLE;
+        weather.setNextFocusRightId(showIp ? inputsPill.getId() : (first != null ? first.getId() : View.NO_ID));
+        inputsPill.setNextFocusLeftId(showW ? weather.getId() : View.NO_ID);
+        inputsPill.setNextFocusRightId(first != null ? first.getId() : View.NO_ID);
         if (first == null) return;
-        first.setNextFocusLeftId(weather.getId());
-        weather.setNextFocusRightId(first.getId());
+        first.setNextFocusLeftId(showIp ? inputsPill.getId() : (showW ? weather.getId() : View.NO_ID));
     }
 
     private void openWeather() {
@@ -658,13 +773,15 @@ public class HomeActivity extends Activity
         weatherIcon.setImageResource(n.icon());
         weatherTemp.setText(Weather.formatTemp(this, n.temp));
         if (!Weather.isShown(this)) {
-            weather.setVisibility(View.INVISIBLE);
+            weather.setVisibility(View.GONE);
+            linkWeather();
             return;
         }
         if (weather.getVisibility() != View.VISIBLE) {
             weather.setAlpha(0f);
             weather.setVisibility(View.VISIBLE);
-            weather.animate().alpha(currentRow > 0 ? 0f : 1f).setDuration(400).start();
+            weather.animate().alpha(1f).setDuration(400).start();
+            linkWeather();
         }
     }
 
@@ -711,17 +828,21 @@ public class HomeActivity extends Activity
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         Bitmap soft = Art.toScreen(Art.blur(full), dm);
         Bitmap dock = Art.toScreen(Art.dockBlur(full, GlassConfig.clarity()), dm);
+        Bitmap cover = Art.scrim(Art.glassBlur(full));
         Bitmap home = clearStyle() ? Art.scrim(Art.toScreen(full, dm))
                 : Art.scrim(Art.toScreen(Art.glassBlur(full), dm));
         if (!full.isRecycled()) full.recycle();
-        return new Bitmap[] {home, soft, dock};
+        return new Bitmap[] {home, soft, dock, cover};
     }
 
     private void showWallpaper(Bitmap[] set, File video, boolean crossfade) {
         if (set == null || set.length < 3) return;
         if (isDestroyed() || isFinishing()) {
-            recycleNow(set[0], set[1], set[2]);
+            recycleNow(set);
             return;
+        }
+        if (set.length > 3 && set[3] != null) {
+            Guard.setCoverBackdrop(set[3]);
         }
         if (pendingCrossfade != null) {
             ui.removeCallbacks(pendingCrossfade);
@@ -775,6 +896,7 @@ public class HomeActivity extends Activity
             wallpaperDock = set[2];
             setGlass(wallpaperDock);
             grid.dock.clearRefracted();
+            if (inputs != null) inputs.setGlassFrost(wallpaperDock, null);
             rebuildGlass();
         } else {
             if (set[2] != wallpaper && set[2] != wallpaperSoft && set[2] != wallpaperDock) {
@@ -882,12 +1004,12 @@ public class HomeActivity extends Activity
 
     private void syncVideo() {
         if (videoBg == null) return;
-        if (inFront && activeVideo != null && activeVideo.isFile() && artKey == null) {
+        if (inFront && !inputsActive && activeVideo != null && activeVideo.isFile() && artKey == null) {
             videoBg.setVisibility(View.VISIBLE);
             videoBg.play(activeVideo);
         } else {
             videoBg.pause();
-            if (activeVideo == null || artKey != null) videoBg.setVisibility(View.GONE);
+            if (activeVideo == null || artKey != null || inputsActive) videoBg.setVisibility(View.GONE);
         }
     }
 
@@ -1050,13 +1172,13 @@ public class HomeActivity extends Activity
     private void setRow(int row) {
         if (row == currentRow) return;
         currentRow = row;
-        float ty = row == 0 ? 0 : Ui.dp(150) - grid.rowY(row);
+        float ty = contentRestY();
         grid.dock.setScrolling(row != 0);
         content.animate().translationY(ty).setDuration(440).setInterpolator(Spring.SCROLL)
                 .setUpdateListener(a -> grid.dock.invalidate()).start();
         float top = row == 0 ? 1f : 0f;
         nowPlaying.animate().alpha(top).setDuration(row == 0 ? 320 : 160).start();
-        weather.animate().alpha(top).translationY(row == 0 ? 0 : -Ui.dp(12))
+        topLeftRow.animate().alpha(top).translationY(row == 0 ? 0 : -Ui.dp(12))
                 .setDuration(row == 0 ? 320 : 180).setInterpolator(AppTile.EASE).start();
         controlBar.animate().alpha(top).translationY(row == 0 ? 0 : -Ui.dp(12))
                 .setDuration(row == 0 ? 320 : 180).setInterpolator(AppTile.EASE).start();
@@ -1067,20 +1189,179 @@ public class HomeActivity extends Activity
                 .setInterpolator(AppTile.EASE).start();
     }
 
+    private float contentRestY() {
+        return currentRow <= 0 ? 0f : Ui.dp(150) - grid.rowY(currentRow);
+    }
+
     private void focusFirst() {
         if (!grid.tiles.isEmpty()) grid.tiles.get(0).requestFocus();
     }
 
     private boolean anyOverlayOpen() {
-        return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen() || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen();
+        return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen()
+                || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen()
+                || (inputs != null && inputs.isActive());
     }
 
-    /** Blocks the grid, Now Playing and the capsule while a panel owns focus. */
+    /** Blocks the grid, Now Playing and the top pills/capsule while a panel owns focus. */
     private void setMainFocus(boolean on) {
         int mode = on ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS;
         content.setDescendantFocusability(mode);
+        topLeftRow.setDescendantFocusability(mode);
         controlBar.setDescendantFocusability(mode);
     }
+
+    void openInputs() {
+        if (inputs == null) return;
+        View cur = getCurrentFocus();
+        inputsReturn = (cur == inputsPill) ? cur : null;
+        menu.hide(false);
+        appMenu.hide();
+        weatherPanel.hide();
+        dropdown.hide();
+        sidebar.close();
+        homeSettings.close();
+        if (moving != null) endMove();
+        inputs.open();
+    }
+
+    private void restoreHomeFromInputsImmediate() {
+        inputsActive = false;
+        inputsFullscreen = false;
+        inputsLive = false;
+        inputsReturn = null;
+        bgSharp.animate().cancel();
+        bgArt.animate().cancel();
+        bgFrost.animate().cancel();
+        content.animate().cancel();
+        topLeftRow.animate().cancel();
+        controlBar.animate().cancel();
+        if (artKey != null && bgArt.getDrawable() != null) {
+            bgArt.setAlpha(1f);
+            bgSharp.setAlpha(1f);
+            bgSharp.setVisibility(View.INVISIBLE);
+        } else {
+            bgSharp.setVisibility(View.VISIBLE);
+            bgSharp.setAlpha(1f);
+        }
+        currentRow = 0;
+        if (grid != null && grid.dock != null) grid.dock.setScrolling(false);
+        bgFrost.setAlpha(0f);
+        content.setVisibility(View.VISIBLE);
+        content.setAlpha(1f);
+        content.setTranslationY(0f);
+        topLeftRow.setVisibility(View.VISIBLE);
+        topLeftRow.setAlpha(1f);
+        topLeftRow.setTranslationY(0f);
+        controlBar.setVisibility(View.VISIBLE);
+        controlBar.setAlpha(1f);
+        controlBar.setTranslationY(0f);
+        setMainFocus(true);
+    }
+
+    private final InputsController.Host inputsHost = new InputsController.Host() {
+        @Override
+        public void onInputsModeChanged(boolean active, boolean fullscreen) {
+            boolean wasActive = inputsActive;
+            inputsActive = active;
+            inputsFullscreen = fullscreen;
+            if (active) {
+                syncVideo();
+                setMainFocus(false);
+                content.animate().cancel();
+                content.animate().alpha(0f).translationY(contentRestY() + Ui.dp(28))
+                        .setDuration(240).setInterpolator(AppTile.EASE)
+                        .withEndAction(() -> {
+                            if (inputsActive) content.setVisibility(View.INVISIBLE);
+                        }).start();
+                topLeftRow.animate().cancel();
+                topLeftRow.animate().alpha(0f).translationY(-Ui.dp(18))
+                        .setDuration(240).setInterpolator(AppTile.EASE).start();
+                controlBar.animate().cancel();
+                controlBar.animate().alpha(0f).translationY(-Ui.dp(18))
+                        .setDuration(240).setInterpolator(AppTile.EASE).start();
+                if (!inputsLive) {
+                    bgFrost.animate().cancel();
+                    bgFrost.animate().alpha(0.45f).setDuration(320).setInterpolator(AppTile.EASE).start();
+                }
+            } else if (wasActive) {
+                restoreHomeFromInputsImmediate();
+            }
+        }
+
+        @Override
+        public void onLiveVideoChanged(boolean live) {
+            inputsLive = live;
+            bgSharp.animate().cancel();
+            bgArt.animate().cancel();
+            bgFrost.animate().cancel();
+            if (live) {
+                bgSharp.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
+                if (artKey != null) {
+                    bgArt.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
+                }
+                bgFrost.animate().alpha(0f).setDuration(360).setInterpolator(AppTile.EASE).start();
+            } else {
+                bgSharp.setVisibility(View.VISIBLE);
+                bgSharp.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
+                if (artKey != null) {
+                    bgArt.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
+                }
+                bgFrost.animate().alpha(inputsActive ? 0.45f : (currentRow > 0 ? 1f : 0f))
+                        .setDuration(300).setInterpolator(AppTile.EASE).start();
+            }
+        }
+
+        @Override
+        public void onInputsExited(Runnable afterFadeIn) {
+            inputsActive = false;
+            inputsFullscreen = false;
+            inputsLive = false;
+
+            bgSharp.animate().cancel();
+            bgArt.animate().cancel();
+            bgFrost.animate().cancel();
+            content.animate().cancel();
+            topLeftRow.animate().cancel();
+            controlBar.animate().cancel();
+
+            content.setVisibility(View.VISIBLE);
+            content.animate().alpha(1f).translationY(contentRestY())
+                    .setDuration(360).setInterpolator(Spring.PANEL).start();
+            topLeftRow.setVisibility(View.VISIBLE);
+            topLeftRow.animate().alpha(currentRow > 0 ? 0f : 1f).translationY(currentRow > 0 ? -Ui.dp(12) : 0f)
+                    .setDuration(360).setInterpolator(Spring.PANEL).start();
+            controlBar.setVisibility(View.VISIBLE);
+            controlBar.animate().alpha(currentRow > 0 ? 0f : 1f).translationY(currentRow > 0 ? -Ui.dp(12) : 0f)
+                    .setDuration(360).setInterpolator(Spring.PANEL).start();
+
+            setMainFocus(true);
+            View restore = inputsReturn;
+            inputsReturn = null;
+            if (restore == inputsPill && inputsPill.getVisibility() == View.VISIBLE) {
+                inputsPill.requestFocus();
+            } else {
+                focusFirst();
+            }
+
+            if (artKey != null && bgArt.getDrawable() != null) {
+                bgArt.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
+            }
+            bgFrost.animate().alpha(currentRow > 0 ? 1f : 0f)
+                    .setDuration(300).setInterpolator(AppTile.EASE).start();
+
+            bgSharp.setVisibility(View.VISIBLE);
+            bgSharp.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE)
+                    .withEndAction(() -> {
+                        if (isDestroyed() || isFinishing()) return;
+                        if (artKey != null && bgArt.getDrawable() != null && !inputsActive) {
+                            bgSharp.setVisibility(View.INVISIBLE);
+                        }
+                        if (afterFadeIn != null) afterFadeIn.run();
+                        if (!inputsActive) syncVideo();
+                    }).start();
+        }
+    };
 
     /**
      * Spotify-style backdrop: while a song plays, its artwork fills the screen, blurred and
@@ -1187,6 +1468,12 @@ public class HomeActivity extends Activity
             bgFrost.setImageBitmap(set[1]);
             rebuildGlass();
         }
+        if (inputsActive && inputsLive) {
+            bgArt.setAlpha(0f);
+            bgSharp.setImageBitmap(wallpaper);
+            bgSharp.setVisibility(View.VISIBLE);
+            return;
+        }
         bgArt.animate().alpha(1f).setStartDelay(0).setDuration(450).withEndAction(() -> {
             bgSharp.setImageBitmap(wallpaper);
             bgSharp.setVisibility(View.INVISIBLE);
@@ -1227,6 +1514,10 @@ public class HomeActivity extends Activity
             // OK/ENTER/input keys: let the view hierarchy handle them (row onClick, EditText).
             return super.dispatchKeyEvent(e);
         }
+        if (inputs != null && inputs.isActive()) {
+            if (inputs.dispatchKeyEvent(e)) return true;
+            return super.dispatchKeyEvent(e);
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && fx != null) {
             int code = e.getKeyCode();
             if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) fx.select();
@@ -1251,16 +1542,17 @@ public class HomeActivity extends Activity
             }
             return true;
         }
-        // Top bar: step explicitly through weather ↔ capsule buttons (they may still be mid-
+        // Top bar: step explicitly through weather ↔ inputsPill ↔ capsule buttons (they may still be mid-
         // expansion, with zero width, so focus search can't find them).
         if (e.getAction() == KeyEvent.ACTION_DOWN && !anyOverlayOpen() && moving == null) {
             int dir = direction(e.getKeyCode());
             View cur = getCurrentFocus();
             if ((dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT) && cur != null
-                    && (cur == weather || isInside(cur, controlBar))) {
+                    && (cur == weather || cur == inputsPill || isInside(cur, controlBar))) {
                 List<View> bar = new ArrayList<>();
                 if (weather.getVisibility() == View.VISIBLE) bar.add(weather);
-                for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES,
+                if (inputsPill.getVisibility() == View.VISIBLE) bar.add(inputsPill);
+                for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES, ControlBar.INPUTS,
                         ControlBar.HOME, ControlBar.CONTROLS, ControlBar.PROFILE}) {
                     View v = controlBar.buttons[b];
                     if (v != null && v.getVisibility() == View.VISIBLE) bar.add(v);
@@ -1268,25 +1560,29 @@ public class HomeActivity extends Activity
                 int i = bar.indexOf(cur) + (dir == View.FOCUS_LEFT ? -1 : 1);
                 if (i < 0) openSidebar(cur);
                 else if (i < bar.size()) {
-                    barExpanded = true;
-                    controlBar.setExpanded(true);
-                    bar.get(i).requestFocus();
+                    View target = bar.get(i);
+                    if (isInside(target, controlBar)) {
+                        barExpanded = true;
+                        controlBar.setExpanded(true);
+                    }
+                    target.requestFocus();
                 }
                 return true;
             }
-            // Up to the top row goes to whichever side is nearer: the weather pill on the left
+            // Up to the top row goes to whichever side is nearer: the weather/inputs pill on the left
             // half of the screen, the top-right capsule on the right half.
-            if (dir == View.FOCUS_UP && cur != null && weather.getVisibility() == View.VISIBLE
+            if (dir == View.FOCUS_UP && cur != null
+                    && (weather.getVisibility() == View.VISIBLE || inputsPill.getVisibility() == View.VISIBLE)
                     && (isInside(cur, nowPlaying) || (cur instanceof AppTile && grid.tiles.indexOf(cur) >= 0
                         && grid.tiles.indexOf(cur) < GridPanel.COLS && !nowPlaying.hasMedia()))) {
                 int[] l = new int[2];
                 cur.getLocationOnScreen(l);
                 boolean leftSide = l[0] + cur.getWidth() / 2 < getResources().getDisplayMetrics().widthPixels / 2;
-                if (leftSide) weather.requestFocus();
+                if (leftSide) (weather.getVisibility() == View.VISIBLE ? weather : inputsPill).requestFocus();
                 else controlBar.buttons[ControlBar.PROFILE].requestFocus();
                 return true;
             }
-            if (dir == View.FOCUS_DOWN && cur == weather) {
+            if (dir == View.FOCUS_DOWN && (cur == weather || cur == inputsPill)) {
                 if (nowPlaying.hasMedia()) nowPlaying.requestFocus(); else focusFirst();
                 return true;
             }
@@ -1317,8 +1613,8 @@ public class HomeActivity extends Activity
                     }
                 }
                 View next = cur.focusSearch(dir);
-                // Left at the grid's edge opens the sidebar; it must not hop up to the weather pill.
-                if (next == null || (dir == View.FOCUS_LEFT && next == weather && cur != weather)
+                // Left at the grid's edge opens the sidebar; it must not hop up to the top-left pills.
+                if (next == null || (dir == View.FOCUS_LEFT && (next == weather || next == inputsPill) && cur != weather && cur != inputsPill)
                         || (sidebar.isOpen() && !isInside(next, sidebar))
                         || (dropdown.isOpen() && !isInside(next, dropdown))) {
                     if (sidebar.isOpen()) {
@@ -1364,6 +1660,7 @@ public class HomeActivity extends Activity
     @Override
     public void onBackPressed() {
         if (homeSettings.isOpen()) homeSettings.close();
+        else if (inputs != null && inputs.isActive()) inputs.exitAnimated();
         else if (weatherPanel.isOpen()) weatherPanel.hide();
         else if (appMenu.isOpen()) appMenu.hide();
         else if (menu.isOpen()) menu.hide(true);
@@ -1411,7 +1708,7 @@ public class HomeActivity extends Activity
                 drawLayer(c, bgFrost);
                 drawLayer(c, content);
                 drawLayer(c, controlBar);
-                drawLayer(c, weather);
+                drawLayer(c, topLeftRow);
             } else {
                 c.scale(w / (float) rw, h / (float) rh);
                 root.draw(c);
@@ -1454,6 +1751,10 @@ public class HomeActivity extends Activity
 
     @Override
     public void openPanel(int which, View anchor) {
+        if (which == ControlBar.INPUTS) {
+            openInputs();
+            return;
+        }
         Dropdown d = dropdown.begin(snapshotBlurred(), Dropdown.CC_WIDTH);
         switch (which) {
             case ControlBar.HOME: buildHome(d); break;

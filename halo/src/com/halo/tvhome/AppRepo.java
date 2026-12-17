@@ -40,7 +40,10 @@ final class AppRepo {
     private static final Set<String> DEFAULT_HIDDEN = new HashSet<>(Arrays.asList(
             "com.google.android.play.games",
             "com.google.android.videos",
-            "com.google.android.tvrecommendations"));
+            "com.google.android.tvrecommendations",
+            "com.amazon.venezia",
+            "dnsfilter.android"));
+    private static final String KEY_HIDDEN_V2_MIGRATED = "hidden_v2_migrated";
     private static final Set<String> EXCLUDED = new HashSet<>(Arrays.asList(
             "com.amazon.tv.launcher",
             "tv.dumbtv.home"));
@@ -210,8 +213,22 @@ final class AppRepo {
     }
 
     Set<String> hidden() {
-        if (!prefs.contains("hidden")) return new HashSet<>(DEFAULT_HIDDEN);
-        return new HashSet<>(prefs.getStringSet("hidden", new HashSet<>()));
+        if (!prefs.contains("hidden")) {
+            if (!prefs.getBoolean(KEY_HIDDEN_V2_MIGRATED, false)) {
+                prefs.edit().putBoolean(KEY_HIDDEN_V2_MIGRATED, true).apply();
+            }
+            return new HashSet<>(DEFAULT_HIDDEN);
+        }
+        Set<String> h = new HashSet<>(prefs.getStringSet("hidden", new HashSet<>()));
+        if (!prefs.getBoolean(KEY_HIDDEN_V2_MIGRATED, false)) {
+            h.add(APPSTORE);
+            h.add("dnsfilter.android");
+            prefs.edit()
+                    .putStringSet("hidden", h)
+                    .putBoolean(KEY_HIDDEN_V2_MIGRATED, true)
+                    .apply();
+        }
+        return h;
     }
 
     void setHidden(String key, boolean hide) {
@@ -221,6 +238,6 @@ final class AppRepo {
     }
 
     void reset() {
-        prefs.edit().remove("order").remove("hidden").apply();
+        prefs.edit().remove("order").remove("hidden").remove(KEY_HIDDEN_V2_MIGRATED).apply();
     }
 }
