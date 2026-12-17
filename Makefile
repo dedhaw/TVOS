@@ -37,6 +37,7 @@ connect:
 	fi
 	@echo "connected: $$($(ADB) get-serialno 2>/dev/null || echo device)"
 
+# build is phony, and build.sh clears build/ before compiling, so deploy always installs a fresh APK.
 deploy: build connect
 	$(ADB) install -r halo/build/HaloHome.apk
 	$(ADB) shell "mkdir -p /sdcard/Android/data/$(PKG)/files/fonts"
