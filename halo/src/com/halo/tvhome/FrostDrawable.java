@@ -9,34 +9,79 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.drawable.Drawable;
+import android.view.Choreographer;
 import android.view.View;
 
 /**
- * Glass material for panels and top-bar pills: draws an optical refracted lens or blurred
- * snapshot of what sits behind it, then a tint wash, 160° diagonal specular sheen, upper
- * curved meniscus reflection, optical thickness groove, optional chromatic prism bevel,
- * directional Fresnel rim, and top-edge catchlight.
+ * Glass material for panels and top-bar pills: draws a baked {@code bilalgursen/liquid-glass}
+ * optical surface when available (with zero redundant double-shading), falling back to a
+ * screen-space blurred snapshot with ivory meniscus reflection, warm bottom caustic, optical
+ * thickness groove, optional chromatic prism bevel, directional Fresnel rim, and hairline outline.
+ * Supports dynamic focus-aimed rim light and spring-animated selection/press {@code GLOW}.
  */
-final class FrostDrawable extends Drawable {
+final class FrostDrawable extends Drawable implements Choreographer.FrameCallback {
+    private static final float GLOW_SELECT = 0.45f;
+    private static final float GLOW_HOLD_SEC = 0.16f;
+
+    private static final float[] MENISCUS_STOPS = {0f, 0.45f, 1f};
+    private static final int[] MENISCUS_COLORS_PILL = {0x38FFFDF8, 0x10FFFDF8, 0x00FFFDF8};
+    private static final int[] MENISCUS_COLORS_PANEL = {0x24FFFDF8, 0x0AFFFDF8, 0x00FFFDF8};
+
+    private static final float[] CAUSTIC_STOPS = {0f, 0.55f, 1f};
+    private static final int[] CAUSTIC_COLORS_PILL = {0x00FFEBDB, 0x12FFEBDB, 0x2AFFEBDB};
+    private static final int[] CAUSTIC_COLORS_PANEL = {0x00FFEBDB, 0x0BFFEBDB, 0x1CFFEBDB};
+
+    private static final float[] PRISM_STOPS = {0f, 0.35f, 0.68f, 1f};
+    private static final float[] RIM_STOPS = {0f, 0.52f, 1f};
+    private static final float[] CATCHLIGHT_STOPS = {0f, 0.42f, 1f};
+    private static final int[] CATCHLIGHT_COLORS_PILL = {0xCCFFFFFF, 0x28FFFFFF, 0x00FFFFFF};
+    private static final int[] CATCHLIGHT_COLORS_PANEL = {0x88FFFFFF, 0x18FFFFFF, 0x00FFFFFF};
+
+    private static final float[] AIMED_STOPS = {
+            0.00f, 0.16f, 0.30f, 0.40f, 0.50f, 0.60f, 0.70f, 0.84f, 1.00f
+    };
+    private static final int[] AIMED_COLORS_PILL = {
+            0xB8FFFFFF, 0x30FFFFFF, 0x00FFFFFF, 0x00FFFFFF, 0x48FFFFFF,
+            0x00FFFFFF, 0x00FFFFFF, 0x30FFFFFF, 0xB8FFFFFF
+    };
+    private static final int[] AIMED_COLORS_PANEL = {
+            0x96FFFFFF, 0x26FFFFFF, 0x00FFFFFF, 0x00FFFFFF, 0x38FFFFFF,
+            0x00FFFFFF, 0x00FFFFFF, 0x26FFFFFF, 0x96FFFFFF
+    };
+
+    private static final float[] GLOW_STOPS = {0f, 0.25f, 0.55f, 0.80f, 1.0f};
+    private static final int[] GLOW_COLORS = {
+            0xCCFFFFFF, 0x99FFFFFF, 0x4DFFFFFF, 0x14FFFFFF, 0x00FFFFFF
+    };
+
     private final View host;
     private final Paint frost = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint refracted = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint meniscus = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint caustic = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint innerShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint prismRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint topCatchlight = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint aimedRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private final BitmapShader shader;
     private final Bitmap frostBmp;
     private Bitmap refractedBmp;
     private float bakedAspect;
     private BitmapShader refractedShader;
+    private Shader aimedRimShader;
+    private RadialGradient glowShader;
+
     private final float scale;
     private final float radius;
     private final int washTop, washBottom;
@@ -45,42 +90,79 @@ final class FrostDrawable extends Drawable {
     private int rimMid = 0x20FFFFFF;
     private int rimBottomRight = 0x30FFFFFF;
     private int innerShadowColor;
+    private int outlineColor;
     private boolean clearPill;
     private boolean prismatic;
     private boolean released;
+    private GlassOptics optics;
+
+    private float lightDirX = -0.60f;
+    private float lightDirY = -0.80f;
+    private float lightMix;
+
+    private final GlassSpring.State glowState = new GlassSpring.State();
+    private float glowHold;
+    private float glowNormX = 0.5f;
+    private float glowNormY = 0.5f;
+    private long glowLastNanos;
+    private boolean glowRunning;
+
     private final Matrix m = new Matrix();
+    private final Matrix rimMatrix = new Matrix();
+    private final Matrix glowMatrix = new Matrix();
     private final RectF r = new RectF();
     private final int[] loc = new int[2];
+    private final int[] washColors = new int[2];
+    private final int[] prismColors = new int[4];
+    private final int[] rimColors = new int[3];
+
+    private int alpha = 255;
 
     FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom, int rimColor) {
         this(host, snapshot, radius, washTop, washBottom, rimColor, rimColor, rimColor, false);
     }
 
     /**
-     * Liquid Glass variant: directional beveled rim (bright top-left → soft mid → bottom-right
-     * caustic catchlight) and a 160° diagonal specular sheen. clearPill gives crisp crystal
+     * Liquid Glass variant: directional beveled rim (bright top-left -> soft mid -> bottom-right
+     * caustic catchlight) and calibrated glass profile. {@code clearPill} gives crisp crystal
      * glass for top-bar pills; panels keep deep legible frost.
      */
     FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom,
                   int rimTopLeft, int rimMid, int rimBottomRight, boolean clearPill) {
+        this(host, snapshot, radius, washTop, washBottom, rimTopLeft, rimMid, rimBottomRight,
+                clearPill
+                        ? GlassOptics.clearPill(GlassConfig.clarity(), GlassConfig.dispersion(), GlassConfig.rimMirror())
+                        : GlassOptics.popover(GlassConfig.clarity(), GlassConfig.dispersion(), GlassConfig.rimMirror()));
+    }
+
+    /**
+     * Full {@link GlassOptics}-backed Liquid Glass surface constructor.
+     */
+    FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom,
+                  int rimTopLeft, int rimMid, int rimBottomRight, GlassOptics optics) {
         this.host = host;
         this.radius = radius;
         this.washTop = washTop;
         this.washBottom = washBottom;
-        frostBmp = snapshot;
-        shader = snapshot == null ? null
+        this.frostBmp = snapshot;
+        this.shader = snapshot == null ? null
                 : new BitmapShader(snapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        scale = snapshot == null ? 1f
+        this.scale = snapshot == null ? 1f
                 : host.getResources().getDisplayMetrics().widthPixels / (float) snapshot.getWidth();
-        frost.setShader(shader);
+        this.frost.setShader(shader);
         this.rimTopLeft = rimTopLeft;
         this.rimMid = rimMid;
         this.rimBottomRight = rimBottomRight;
-        this.rimColor = rimTopLeft;  // legacy path compatibility
-        this.clearPill = clearPill;
-        this.prismatic = GlassConfig.dispersion();
-        sheen.setStyle(Paint.Style.FILL);
+        this.rimColor = rimTopLeft;
+        this.optics = optics != null ? optics
+                : GlassOptics.popover(GlassConfig.clarity(), GlassConfig.dispersion(), GlassConfig.rimMirror());
+        this.clearPill = this.optics.clearPill;
+        this.prismatic = optics != null ? this.optics.dispersion > 0f : GlassConfig.dispersion();
+
+        wash.setStyle(Paint.Style.FILL);
         meniscus.setStyle(Paint.Style.FILL);
+        caustic.setStyle(Paint.Style.FILL);
+        glowPaint.setStyle(Paint.Style.FILL);
         innerShadow.setStyle(Paint.Style.STROKE);
         innerShadow.setStrokeWidth(Math.max(1f, Ui.density * 1.2f));
         prismRim.setStyle(Paint.Style.STROKE);
@@ -89,6 +171,23 @@ final class FrostDrawable extends Drawable {
         rim.setStrokeWidth(Math.max(1f, Ui.density * (clearPill ? 1.1f : 1.0f)));
         topCatchlight.setStyle(Paint.Style.STROKE);
         topCatchlight.setStrokeWidth(Math.max(1f, Ui.density));
+        outline.setStyle(Paint.Style.STROKE);
+        aimedRim.setStyle(Paint.Style.STROKE);
+        aimedRim.setStrokeWidth(Math.max(1f, Ui.density * (clearPill ? 1.15f : 1.05f)));
+    }
+
+    /** Updates the optical profile for this drawable and refreshes bounds-dependent shaders. */
+    void setOptics(GlassOptics optics) {
+        if (optics == null) return;
+        this.optics = optics;
+        this.clearPill = optics.clearPill;
+        this.prismatic = optics.dispersion > 0f;
+        rim.setStrokeWidth(Math.max(1f, Ui.density * (clearPill ? 1.1f : 1.0f)));
+        aimedRim.setStrokeWidth(Math.max(1f, Ui.density * (clearPill ? 1.15f : 1.05f) * Math.max(0.5f, optics.rimWidth)));
+        if (!getBounds().isEmpty()) {
+            onBoundsChange(getBounds());
+        }
+        invalidateSelf();
     }
 
     /** Sets a baked optical-lens refraction bitmap for this surface, or null to fall back to blur. */
@@ -107,9 +206,10 @@ final class FrostDrawable extends Drawable {
         if (prev != b) recycleSafely(prev);
     }
 
-    /** Marks this drawable released and recycles any held refraction bitmap. */
+    /** Marks this drawable released, cancels any active glow animation, and recycles held bitmaps. */
     void releaseRefracted() {
         released = true;
+        cancelGlow();
         final Bitmap prev = refractedBmp;
         refractedBmp = null;
         bakedAspect = 0f;
@@ -131,6 +231,100 @@ final class FrostDrawable extends Drawable {
     }
 
     /**
+     * Updates the dynamic studio Fresnel rim catchlight direction {@code (dx, dy)} and blend
+     * {@code mix} in {@code [0..1]}, leaning subtly toward the focused TV item.
+     */
+    void setLightDirection(float dx, float dy, float mix) {
+        float len = (float) Math.hypot(dx, dy);
+        float clampedMix;
+        if (len > 1e-4f) {
+            dx /= len;
+            dy /= len;
+            clampedMix = GlassSpring.clamp(mix, 0f, 1f);
+        } else {
+            dx = -0.60f;
+            dy = -0.80f;
+            clampedMix = 0f;
+        }
+        if (Math.abs(dx - lightDirX) < 1e-3f
+                && Math.abs(dy - lightDirY) < 1e-3f
+                && Math.abs(clampedMix - lightMix) < 1e-3f) {
+            return;
+        }
+        lightDirX = dx;
+        lightDirY = dy;
+        lightMix = clampedMix;
+        invalidateSelf();
+    }
+
+    /**
+     * Triggers a {@code bilalgursen/liquid-glass} {@code GLOW} radiance flash at normalized
+     * coordinates {@code (normX, normY)} in {@code [0..1]}, animated via an idle-free
+     * Choreographer callback using {@link GlassSpring#GLOW_RISE} -> 0.16s hold ->
+     * {@link GlassSpring#GLOW_FADE}.
+     */
+    void triggerGlow(float normX, float normY) {
+        if (released) return;
+        glowNormX = GlassSpring.clamp(normX, 0f, 1f);
+        glowNormY = GlassSpring.clamp(normY, 0f, 1f);
+        if (GlassConfig.lighterMode() || !host.isAttachedToWindow()) {
+            cancelGlow();
+            invalidateSelf();
+            return;
+        }
+        glowHold = GLOW_HOLD_SEC;
+        if (!glowRunning) {
+            glowRunning = true;
+            glowLastNanos = 0L;
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+        invalidateSelf();
+    }
+
+    private void cancelGlow() {
+        if (glowRunning) {
+            Choreographer.getInstance().removeFrameCallback(this);
+            glowRunning = false;
+        }
+        glowLastNanos = 0L;
+        glowHold = 0f;
+        glowState.snap(0f);
+    }
+
+    @Override
+    public void doFrame(long frameTimeNanos) {
+        glowRunning = false;
+        if (released || !host.isAttachedToWindow() || GlassConfig.lighterMode()) {
+            glowLastNanos = 0L;
+            glowHold = 0f;
+            glowState.snap(0f);
+            invalidateSelf();
+            return;
+        }
+        float dt = glowLastNanos == 0L ? (1f / 60f) : (frameTimeNanos - glowLastNanos) * 1e-9f;
+        glowLastNanos = frameTimeNanos;
+        dt = GlassSpring.clamp(dt, 0f, 0.05f);
+
+        boolean holding = glowHold > 0f;
+        if (holding) glowHold = Math.max(0f, glowHold - dt);
+        boolean moving = GlassSpring.step(glowState, holding ? 1f : 0f,
+                holding ? GlassSpring.GLOW_RISE : GlassSpring.GLOW_FADE, dt);
+        moving |= holding;
+
+        invalidateSelf();
+
+        if (moving && !released && host.isAttachedToWindow()) {
+            glowRunning = true;
+            Choreographer.getInstance().postFrameCallback(this);
+        } else {
+            glowLastNanos = 0L;
+            if (!moving) {
+                glowState.snap(0f);
+            }
+        }
+    }
+
+    /**
      * Computes the resting screen position of {@code host} by summing layout offsets up to the
      * window root, ignoring active scale/translation animations (e.g. Dropdown spring-open).
      */
@@ -149,8 +343,21 @@ final class FrostDrawable extends Drawable {
 
     /** Asynchronously bakes an optical refraction bitmap from the given screen snapshot. */
     void bakeRefractionAsync(final Bitmap snapshot, final int clarity, final boolean dispersion) {
-        if (snapshot == null || snapshot.isRecycled() || !GlassConfig.refract() || GlassConfig.lighterMode()) return;
+        GlassOptics o = clearPill
+                ? GlassOptics.clearPill(clarity, dispersion, GlassConfig.rimMirror())
+                : GlassOptics.popover(clarity, dispersion, GlassConfig.rimMirror());
+        bakeRefractionAsync(snapshot, o);
+    }
+
+    /** Asynchronously bakes a {@link GlassOptics} surface bitmap from the given screen snapshot. */
+    void bakeRefractionAsync(final Bitmap snapshot, final GlassOptics optics) {
+        if (released || optics == null || snapshot == null || snapshot.isRecycled()
+                || !GlassConfig.refract() || GlassConfig.lighterMode()) {
+            return;
+        }
+        this.optics = optics;
         final Runnable run = () -> {
+            if (released || snapshot.isRecycled()) return;
             final int w = host.getWidth();
             final int h = host.getHeight();
             if (w <= 0 || h <= 0) return;
@@ -160,12 +367,12 @@ final class FrostDrawable extends Drawable {
             final int sw = host.getResources().getDisplayMetrics().widthPixels;
             final int sh = host.getResources().getDisplayMetrics().heightPixels;
             LiquidGlass.EXECUTOR.execute(() -> {
-                if (snapshot.isRecycled()) return;
+                if (released || snapshot.isRecycled()) return;
                 final Bitmap baked = LiquidGlass.bakeFromSnapshot(
-                        snapshot, sw, sh, left, top, w, h, radius, clarity, clearPill, dispersion);
+                        snapshot, sw, sh, left, top, w, h, radius, optics);
                 if (baked != null) {
                     host.post(() -> {
-                        android.graphics.drawable.Drawable bg = host.getBackground();
+                        Drawable bg = host.getBackground();
                         boolean active = !released && host.isAttachedToWindow()
                                 && (bg == FrostDrawable.this || !(bg instanceof FrostDrawable));
                         if (active) setRefracted(baked);
@@ -184,108 +391,195 @@ final class FrostDrawable extends Drawable {
         innerShadow.setColor((innerShadowColor & 0x00FFFFFF) | (scaledA << 24));
     }
 
+    private void applyOutlineAlpha() {
+        int baseA = Color.alpha(outlineColor);
+        int scaledA = (baseA * alpha + 127) / 255;
+        outline.setColor((outlineColor & 0x00FFFFFF) | (scaledA << 24));
+    }
+
     @Override
     protected void onBoundsChange(Rect b) {
         float w = b.width(), h = b.height();
         if (w <= 0 || h <= 0) return;
         int cl = GlassConfig.clarity();
+
+        washColors[0] = washTop;
+        washColors[1] = washBottom;
         wash.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                washTop, washBottom, Shader.TileMode.CLAMP));
-        // 160° diagonal specular sheen: top-left catchlight, clear center, subtle bottom-right bounce.
-        sheen.setShader(new LinearGradient(b.left, b.top, b.left + w * 0.36f, b.bottom,
-                new int[] {clearPill ? 0x48FFFFFF : 0x36FFFFFF, 0x0EFFFFFF, 0x04FFFFFF, clearPill ? 0x26FFFFFF : 0x1AFFFFFF},
-                new float[] {0f, 0.38f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-        // Soft upper-curve glossy dome meniscus reflection.
-        meniscus.setShader(new LinearGradient(b.left, b.top, b.left, b.top + Math.max(1f, h * (clearPill ? 0.45f : 0.28f)),
-                new int[] {clearPill ? 0x4CFFFFFF : 0x30FFFFFF, 0x0EFFFFFF, 0x00FFFFFF},
-                new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+                washColors, null, Shader.TileMode.CLAMP));
+
+        // Subtle bilalgursen/liquid-glass ivory top reflection.
+        meniscus.setShader(new LinearGradient(
+                b.left, b.top, b.left, b.top + Math.max(1f, h * (clearPill ? 0.42f : 0.28f)),
+                clearPill ? MENISCUS_COLORS_PILL : MENISCUS_COLORS_PANEL,
+                MENISCUS_STOPS, Shader.TileMode.CLAMP));
+
+        // Warm bottom caustic (1.0, 0.92, 0.86).
+        caustic.setShader(new LinearGradient(
+                b.left, b.bottom - Math.max(1f, h * 0.26f), b.left, b.bottom,
+                clearPill ? CAUSTIC_COLORS_PILL : CAUSTIC_COLORS_PANEL,
+                CAUSTIC_STOPS, Shader.TileMode.CLAMP));
+
         innerShadowColor = GlassConfig.rimInnerShadow(cl);
         applyInnerShadowAlpha();
+
+        prismColors[0] = GlassConfig.prismCool(cl);
+        prismColors[1] = 0x00FFFFFF;
+        prismColors[2] = 0x00FFFFFF;
+        prismColors[3] = GlassConfig.prismWarm(cl);
         prismRim.setShader(new LinearGradient(b.left, b.top, b.left + w * 0.65f, b.bottom,
-                new int[] {GlassConfig.prismCool(cl), 0x00FFFFFF, 0x00FFFFFF, GlassConfig.prismWarm(cl)},
-                new float[] {0f, 0.35f, 0.68f, 1f}, Shader.TileMode.CLAMP));
-        // Directional beveled rim: bright top-left → soft sides → bottom-right caustic catchlight.
+                prismColors, PRISM_STOPS, Shader.TileMode.CLAMP));
+
+        rimColors[0] = rimTopLeft;
+        rimColors[1] = rimMid;
+        rimColors[2] = rimBottomRight;
         rim.setShader(new LinearGradient(b.left, b.top, b.left + w * 0.50f, b.bottom,
-                new int[] {rimTopLeft, rimMid, rimBottomRight},
-                new float[] {0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
-        // Crisp top-edge Fresnel specular crescent.
-        topCatchlight.setShader(new LinearGradient(b.left, b.top, b.left, b.top + Math.max(1f, h * 0.30f),
-                new int[] {clearPill ? 0xCCFFFFFF : 0x88FFFFFF, clearPill ? 0x28FFFFFF : 0x18FFFFFF, 0x00FFFFFF},
-                new float[] {0f, 0.42f, 1f}, Shader.TileMode.CLAMP));
+                rimColors, RIM_STOPS, Shader.TileMode.CLAMP));
+
+        topCatchlight.setShader(new LinearGradient(
+                b.left, b.top, b.left, b.top + Math.max(1f, h * 0.30f),
+                clearPill ? CATCHLIGHT_COLORS_PILL : CATCHLIGHT_COLORS_PANEL,
+                CATCHLIGHT_STOPS, Shader.TileMode.CLAMP));
+
+        float outW = optics != null ? optics.outlineWidthPx : (0.5f * Ui.density);
+        float outA = optics != null ? optics.outlineAlpha : 0.17f;
+        int outRgb = (optics != null ? optics.outlineColor : 0x000000) & 0x00FFFFFF;
+        outline.setStrokeWidth(Math.max(0.5f, outW));
+        outlineColor = (Math.round(GlassSpring.clamp(outA, 0f, 1f) * 255f) << 24) | outRgb;
+        applyOutlineAlpha();
+
+        float rimWMult = optics != null ? Math.max(0.5f, optics.rimWidth) : 1f;
+        aimedRim.setStrokeWidth(Math.max(1f, Ui.density * (clearPill ? 1.15f : 1.05f) * rimWMult));
+        aimedRimShader = new SweepGradient(b.centerX(), b.centerY(),
+                clearPill ? AIMED_COLORS_PILL : AIMED_COLORS_PANEL, AIMED_STOPS);
+        aimedRim.setShader(aimedRimShader);
+
+        float glowRad = Math.max(Ui.dp(60), Math.max(w, h) * 0.50f);
+        glowShader = new RadialGradient(0f, 0f, glowRad,
+                GLOW_COLORS, GLOW_STOPS, Shader.TileMode.CLAMP);
+        glowPaint.setShader(glowShader);
     }
 
     @Override
     public void draw(Canvas c) {
         r.set(getBounds());
         if (r.width() <= 0 || r.height() <= 0) return;
+
         float curAspect = r.width() / r.height();
         boolean useRefracted = refractedShader != null && refractedBmp != null && !refractedBmp.isRecycled()
                 && GlassConfig.refract() && !GlassConfig.lighterMode()
                 && Math.abs(curAspect - bakedAspect) <= 0.12f;
+
+        boolean rounded = radius > Ui.dp(4);
+        boolean hasRim = (rimColor != 0 || rimTopLeft != 0)
+                && (optics == null || optics.rim > 0f || optics.fresnel > 0f);
+
         if (useRefracted) {
+            // Baked bilalgursen/liquid-glass surface already includes refraction, frost, tint,
+            // top reflection, 3-band inner shading, MIRROR rim, Fresnel, caustic, border, outline.
             m.setScale(r.width() / refractedBmp.getWidth(), r.height() / refractedBmp.getHeight());
             m.postTranslate(r.left, r.top);
             refractedShader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, refracted);
-        } else if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
-            // Resting position on screen (ignoring slide-in translation), so the glass
-            // shows what will be behind it once it settles.
-            host.getLocationOnScreen(loc);
-            float x = loc[0] - host.getTranslationX(), y = loc[1] - host.getTranslationY();
-            m.setScale(scale, scale);
-            m.postTranslate(-x, -y);
-            shader.setLocalMatrix(m);
-            c.drawRoundRect(r, radius, radius, frost);
-        }
-        c.drawRoundRect(r, radius, radius, wash);
-        c.drawRoundRect(r, radius, radius, sheen);
-        c.drawRoundRect(r, radius, radius, meniscus);
-        if (rimColor != 0 || rimTopLeft != 0) {
-            boolean rounded = radius > Ui.dp(4);
-            if (rounded) {
-                if (!useRefracted) {
+
+            if (rounded && hasRim && lightMix > 0.01f && aimedRimShader != null) {
+                drawAimedRim(c);
+            }
+        } else {
+            if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
+                host.getLocationOnScreen(loc);
+                float x = loc[0] - host.getTranslationX(), y = loc[1] - host.getTranslationY();
+                m.setScale(scale, scale);
+                m.postTranslate(-x, -y);
+                shader.setLocalMatrix(m);
+                c.drawRoundRect(r, radius, radius, frost);
+            }
+            c.drawRoundRect(r, radius, radius, wash);
+
+            if (optics == null || optics.reflection > 0f) {
+                c.drawRoundRect(r, radius, radius, meniscus);
+            }
+            if (rounded && hasRim && (optics == null || optics.caustic > 0f)) {
+                c.drawRoundRect(r, radius, radius, caustic);
+            }
+
+            if (hasRim) {
+                if (rounded) {
                     float inShadow = Ui.dp(1.6f);
                     r.set(getBounds());
                     r.inset(inShadow, inShadow);
                     c.drawRoundRect(r, Math.max(0f, radius - inShadow), Math.max(0f, radius - inShadow), innerShadow);
+
+                    if (prismatic && !GlassConfig.lighterMode()) {
+                        float inPrism = Ui.dp(0.85f);
+                        r.set(getBounds());
+                        r.inset(inPrism, inPrism);
+                        c.drawRoundRect(r, Math.max(0f, radius - inPrism), Math.max(0f, radius - inPrism), prismRim);
+                    }
                 }
 
-                if (prismatic && !GlassConfig.lighterMode()) {
-                    float inPrism = Ui.dp(0.85f);
-                    r.set(getBounds());
-                    r.inset(inPrism, inPrism);
-                    c.drawRoundRect(r, Math.max(0f, radius - inPrism), Math.max(0f, radius - inPrism), prismRim);
-                }
-            }
-
-            float inRim = rim.getStrokeWidth() * 0.5f;
-            r.set(getBounds());
-            r.inset(inRim, inRim);
-            c.drawRoundRect(r, Math.max(0f, radius - inRim), Math.max(0f, radius - inRim), rim);
-
-            if (rounded) {
-                float inTop = topCatchlight.getStrokeWidth() * 0.5f;
+                float inRim = rim.getStrokeWidth() * 0.5f;
                 r.set(getBounds());
-                r.inset(inTop, inTop);
-                c.drawRoundRect(r, Math.max(0f, radius - inTop), Math.max(0f, radius - inTop), topCatchlight);
+                r.inset(inRim, inRim);
+                c.drawRoundRect(r, Math.max(0f, radius - inRim), Math.max(0f, radius - inRim), rim);
+
+                if (rounded && lightMix > 0.01f && aimedRimShader != null) {
+                    drawAimedRim(c);
+                }
+
+                if (rounded) {
+                    float inTop = topCatchlight.getStrokeWidth() * 0.5f;
+                    r.set(getBounds());
+                    r.inset(inTop, inTop);
+                    c.drawRoundRect(r, Math.max(0f, radius - inTop), Math.max(0f, radius - inTop), topCatchlight);
+                }
+
+                if (Color.alpha(outlineColor) > 0 && (optics == null || optics.outlineAlpha > 0f)) {
+                    float inOut = outline.getStrokeWidth() * 0.5f;
+                    r.set(getBounds());
+                    r.inset(inOut, inOut);
+                    c.drawRoundRect(r, Math.max(0f, radius - inOut), Math.max(0f, radius - inOut), outline);
+                }
             }
+        }
+
+        float glowLevel = glowState.x * GLOW_SELECT;
+        if (glowLevel > 0.002f && glowShader != null && !GlassConfig.lighterMode()) {
+            r.set(getBounds());
+            float gx = r.left + r.width() * glowNormX;
+            float gy = r.top + r.height() * glowNormY;
+            glowMatrix.setTranslate(gx, gy);
+            glowShader.setLocalMatrix(glowMatrix);
+            glowPaint.setAlpha(Math.round(GlassSpring.clamp(glowLevel, 0f, 1f) * alpha));
+            c.drawRoundRect(r, radius, radius, glowPaint);
         }
     }
 
-    private int alpha = 255;
+    private void drawAimedRim(Canvas c) {
+        r.set(getBounds());
+        float angleDeg = (float) Math.toDegrees(Math.atan2(lightDirY, lightDirX));
+        rimMatrix.setRotate(angleDeg, r.centerX(), r.centerY());
+        aimedRimShader.setLocalMatrix(rimMatrix);
+        aimedRim.setAlpha(Math.round(alpha * lightMix));
+        float inAim = aimedRim.getStrokeWidth() * 0.5f;
+        r.inset(inAim, inAim);
+        c.drawRoundRect(r, Math.max(0f, radius - inAim), Math.max(0f, radius - inAim), aimedRim);
+    }
 
     /** Fades the whole material (used when the top bar dissolves into separate buttons). */
-    @Override public void setAlpha(int a) {
+    @Override
+    public void setAlpha(int a) {
         alpha = a;
         frost.setAlpha(a);
         refracted.setAlpha(a);
         wash.setAlpha(a);
-        sheen.setAlpha(a);
         meniscus.setAlpha(a);
+        caustic.setAlpha(a);
         applyInnerShadowAlpha();
         prismRim.setAlpha(a);
         rim.setAlpha(a);
         topCatchlight.setAlpha(a);
+        applyOutlineAlpha();
         invalidateSelf();
     }
 

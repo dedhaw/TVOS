@@ -121,12 +121,11 @@ final class NowPlayingCard extends LinearLayout {
         });
         art.setClipToOutline(true);
         art.setElevation(Ui.dp(10));
-        art.setBackgroundColor(0xFF3A3A3C);
+        art.setBackground(Glass.panel(ART_RADIUS, 0xFF3A3A3C));
         art.setFocusable(true);
         art.setClickable(true);
         art.setOnClickListener(v -> openApp());
-        art.setOnFocusChangeListener((v, f) -> v.animate().scaleX(f ? 1.08f : 1f).scaleY(f ? 1.08f : 1f)
-                .translationZ(f ? Ui.dp(18) : 0).setDuration(200).setInterpolator(AppTile.EASE).start());
+        focusScale(art, 1.08f);
         addView(art, new LayoutParams(Ui.dp(ART), Ui.dp(ART)));
 
         // The text column is exactly as tall as the artwork, with its three groups
@@ -155,6 +154,7 @@ final class NowPlayingCard extends LinearLayout {
         info.setOrientation(VERTICAL);
         info.setGravity(android.view.Gravity.BOTTOM);
         info.setClipChildren(false);
+        info.setClipToPadding(false);
         col.addView(info, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
         info.addView(title, margins(0, 0));
         info.addView(subtitle, margins(0, 5));
@@ -162,6 +162,8 @@ final class NowPlayingCard extends LinearLayout {
         bar = new Progress(c);
         info.addView(bar, new LayoutParams(Ui.dp(COL - 40), Ui.dp(17)) {{ topMargin = Ui.dp(10); }});
         FrameLayout times = timeRow = new FrameLayout(c);
+        times.setClipChildren(false);
+        times.setClipToPadding(false);
         elapsed = label(c, 10, 590, 0x99FFFFFF);
         remaining = label(c, 10, 590, 0x99FFFFFF);
         elapsed.setFontFeatureSettings("'tnum'");
@@ -181,6 +183,7 @@ final class NowPlayingCard extends LinearLayout {
         buttons.setOrientation(HORIZONTAL);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.setClipChildren(false);
+        buttons.setClipToPadding(false);
         col.addView(buttons, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dp(CONTROLS_H)) {{ topMargin = Ui.dp(CONTROLS_GAP); }});
         buttons.addView(circle(c, R.drawable.ic_prev, v -> controls(0)));
         View play = circle(c, R.drawable.ic_pause, v -> controls(1));
@@ -279,6 +282,8 @@ final class NowPlayingCard extends LinearLayout {
     private View circle(Context c, int icon, OnClickListener click) {
         FrameLayout f = new FrameLayout(c);
         f.setBackground(Glass.focusPlatter(10));
+        f.setClipChildren(false);
+        f.setClipToPadding(false);
         f.setFocusable(true);
         f.setOnClickListener(click);
         ImageView i = new ImageView(c);
@@ -312,9 +317,8 @@ final class NowPlayingCard extends LinearLayout {
         }
     }
 
-    static void focusScale(View v, float s) {
-        v.setOnFocusChangeListener((x, f) -> x.animate().scaleX(f ? s : 1f).scaleY(f ? s : 1f)
-                .setDuration(160).setInterpolator(AppTile.EASE).start());
+    static void focusScale(View v, float scale) {
+        Glass.interactive(v, scale, true);
     }
 
     boolean hasMedia() {
