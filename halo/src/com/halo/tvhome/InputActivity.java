@@ -501,12 +501,10 @@ public final class InputActivity extends Activity {
 
             ImageView icon = new ImageView(this);
             icon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
-                    ? R.drawable.ic_hdmi : R.drawable.ic_tv);
+                    ? R.drawable.ic_input_hdmi : R.drawable.ic_input_tv);
             icon.setImageTintList(Glass.FG);
             icon.setDuplicateParentStateEnabled(true);
-            icon.setBackground(Glass.glassButton(8, 0x40141822));
-            icon.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
-            iconRow.addView(icon, new LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32)));
+            iconRow.addView(icon, new LinearLayout.LayoutParams(Ui.dp(25), Ui.dp(25)));
 
             View dot = new View(this);
             dot.setBackground(circleDot(DOT_STANDBY));
@@ -943,7 +941,7 @@ public final class InputActivity extends Activity {
 
     private void showVeil(Inputs.Entry entry, String message) {
         veilIcon.setImageResource(entry.type == TvInputInfo.TYPE_HDMI
-                ? R.drawable.ic_hdmi : R.drawable.ic_tv);
+                ? R.drawable.ic_input_hdmi : R.drawable.ic_input_tv);
         veilTitle.setText(entry.label);
         veilStatus.setText(message);
         previewVeil.animate().cancel();
