@@ -128,7 +128,7 @@ public class HomeActivity extends Activity
             if (oldFocus != null && newFocus != null && oldFocus != newFocus && fx != null) fx.focus();
         });
         takeWallpaperExtra(getIntent());
-        applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         reload();
 
         IntentFilter pf = new IntentFilter();
@@ -259,7 +259,7 @@ public class HomeActivity extends Activity
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         // Home pressed while already home: close everything and go back to the top, like tvOS.
         if (inputs != null && inputs.isActive()) {
             restoreHomeFromInputsImmediate();
@@ -474,7 +474,7 @@ public class HomeActivity extends Activity
                 applyWallpaperAsync(name);
             }
             @Override public void onWallpaperStyleChanged() {
-                applyWallpaperAsync(prefs.getString("wallpaper", "Coast"));
+                applyWallpaperAsync(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
             }
             @Override public void onRotationChanged() {
                 scheduleRotation();
@@ -716,7 +716,7 @@ public class HomeActivity extends Activity
         if (fx != null) fx.release();
         fx = new SoundFx(this, prefs);
         reload();
-        applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         updateClock();
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
         applyWeatherSettings(false);
@@ -1066,7 +1066,7 @@ public class HomeActivity extends Activity
         List<String> pool = new ArrayList<>();
         for (java.io.File f : Scenery.photos(this)) pool.add("Photo: " + f.getName());
         if (pool.size() < 2) pool = Scenery.all(this);
-        String cur = prefs.getString("wallpaper", "Coast");
+        String cur = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
         String next = pool.get((pool.indexOf(cur) + 1) % pool.size());
         prefs.edit().putString("wallpaper", next).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
         applyWallpaperAsync(next);
@@ -1076,7 +1076,7 @@ public class HomeActivity extends Activity
         openMenu("Wallpaper Style", "Clear lets the glass show the full picture",
                 new String[] {"Clear (Unblurred)", "Soft (Blurred)"}, i -> {
                     prefs.edit().putBoolean("wallpaper_clear", i == 0).apply();
-                    applyWallpaperAsync(prefs.getString("wallpaper", "Coast"));
+                    applyWallpaperAsync(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
                 });
     }
 
@@ -1837,9 +1837,9 @@ public class HomeActivity extends Activity
         }
     }
 
-    /** "Photo: Big Sur Horizon.jpg" or "Video: Coast.mp4" reads as "Big Sur Horizon" / "Coast". */
+    /** "Photo: Big Sur Horizon.jpg" or "Video: Lagoon.mp4" reads as "Big Sur Horizon" / "Lagoon". */
     private String prettyWallpaper() {
-        return prefs.getString("wallpaper", "Coast").replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
+        return prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER).replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
     }
 
     /** Now playing: track, transport and volume, laid out as even tile rows. */
