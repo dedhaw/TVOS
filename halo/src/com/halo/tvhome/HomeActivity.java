@@ -2180,6 +2180,20 @@ public class HomeActivity extends Activity
 
     @Override
     public void openAppStore() {
+        // Fire OS's Amazon Appstore is the authoritative catalog for this device: it
+        // filters listings against the TV's Android version, ABI, and feature support.
+        // Prefer it over Halo's APK catalog whenever the Fire TV store is available.
+        Intent fireStore = new Intent(Intent.ACTION_MAIN)
+                .setClassName("com.amazon.venezia", "com.amazon.venezia.ade.ADEHomeActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        if (fireStore.resolveActivity(getPackageManager()) != null) {
+            try {
+                startActivity(fireStore);
+                return;
+            } catch (Exception ignored) {
+                // Fall through to Halo's catalog if this Fire OS build blocks the activity.
+            }
+        }
         setMainFocus(false);
         appStore.open(snapshotBlurred());
     }
