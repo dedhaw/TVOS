@@ -51,7 +51,6 @@ final class HomeSettings extends FrameLayout {
         void onSettingsClosed();
         void onGlassChanged();
         void onWallpaperSelected(String name);
-        void onWallpaperStyleChanged();
         void onRotationChanged();
         void onClockFormatChanged();
         void onWeatherSettingsChanged(boolean refetch);
@@ -502,13 +501,6 @@ final class HomeSettings extends FrameLayout {
         }
         sectionHeader("Wallpaper");
         wallpaperRows();
-        toggleRow("Wallpaper style: Clear", "Clear lets the glass show the full picture",
-                prefs.getBoolean("wallpaper_clear", true), () -> {
-                    boolean on = !prefs.getBoolean("wallpaper_clear", true);
-                    prefs.edit().putBoolean("wallpaper_clear", on).apply();
-                    host.onWallpaperStyleChanged();
-                    status("Wallpaper " + (on ? "Clear" : "Soft"));
-                });
         valueRow("Rotate wallpapers", "Cycles through your wallpaper photos",
                 WALL_ROTATE_LABELS[Math.max(0, Math.min(WALL_ROTATE_LABELS.length - 1, prefs.getInt("wallpaper_rotate", 0)))],
                 () -> {
@@ -581,7 +573,14 @@ final class HomeSettings extends FrameLayout {
 
     private void wallpaperRows() {
         List<String> names = Scenery.all(getContext());
-        String current = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
+        String current = Scenery.resolveName(getContext(), prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        if (names.isEmpty()) {
+            TextView empty = text(12, 500, 0xB3FFFFFF);
+            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
+            empty.setPadding(Ui.dp(14), Ui.dp(14), Ui.dp(14), Ui.dp(14));
+            paneCards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
         GridLayout grid = new GridLayout(getContext());
         grid.setColumnCount(3);
         grid.setUseDefaultMargins(false);

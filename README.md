@@ -20,6 +20,7 @@ puts everything back.
 - [Install it on your own TV](#install-it-on-your-own-tv)
 - [Everyday use](#everyday-use)
 - [Customising](#customising)
+- [Wallpaper sources](docs/WALLPAPER_SOURCES.md)
 - [Undo everything](#undo-everything)
 - [Troubleshooting](#troubleshooting)
 - [How it was built (portfolio write-up)](#how-it-was-built-portfolio-write-up)
@@ -33,7 +34,7 @@ puts everything back.
 | ![Now Playing](docs/screenshots/now-playing.jpg) | ![Control Center](docs/screenshots/control-center.jpg) |
 | **Now Playing**: the song's artwork becomes the backdrop. Select the card for previous, play/pause, next and a dismiss ✕. | **Control Center**: Power Off, Wi-Fi, Do Not Disturb, Audio and Sleep Timer as floating glass. |
 | ![Weather](docs/screenshots/weather.jpg) | ![Home panel](docs/screenshots/home-panel.jpg) |
-| **Weather**: open the pill for current conditions, the next six hours, five days with range bars and a details line. | **Home panel**: wallpaper, clear/soft style, timed rotation, Art Mode and hidden apps. |
+| **Weather**: open the pill for current conditions, the next six hours, five days with range bars and a details line. | **Home panel**: one wallpaper picker, timed rotation, Art Mode and hidden apps. |
 | ![Sidebar](docs/screenshots/sidebar.jpg) | ![App menu](docs/screenshots/app-menu.jpg) |
 | **Sidebar**: profile, system destinations and your first apps. | **App menu** (hold OK): Move, Close App, Hide, App Info, Delete. |
 | ![App grid](docs/screenshots/app-grid.jpg) | ![Art Mode](docs/screenshots/art-mode.jpg) |
@@ -45,7 +46,7 @@ puts everything back.
   focus growth (18%) measured from tvOS. A selected icon sits the same distance from every dock
   edge, with concentric corners.
 - **Liquid Glass.** The dock, panels and top-bar pills draw a blurred copy of what is behind them,
-  plus a tint, a top sheen and a hairline rim. Wallpapers can be shown sharp ("Clear") or blurred ("Soft").
+  plus a tint, a top sheen and a hairline rim. Wallpapers stay sharp behind the glass.
 - **Top bar.** Weather pill (top left) and a time/profile capsule (top right) that expands into
   Home, Control Center and, when relevant, audio and headphones buttons.
 - **Control Center** in the tvOS 26 layout, with a working **sleep timer** and **Do Not Disturb**.
@@ -60,7 +61,7 @@ puts everything back.
 - **App context menu** beside the held icon, including **Close App**.
 - **Art Mode**: full-screen artwork that rotates every few minutes, also usable as the
   screensaver. Captions come from file names ("Title - Artist, Year.jpg").
-- **Wallpapers** from your own photos with optional timed **rotation** and a crossfade.
+- **Wallpapers** from your own photos and videos with optional timed **rotation** and a crossfade.
 - **Motion that feels like tvOS.** Spring-based focus lift ("pull and land"), an elastic
   dock-to-apps scroll, springy panels, and a Control Center cascade.
 - **Debloat** of ad and telemetry packages. Everything is reversible.
@@ -174,7 +175,7 @@ adb shell settings put secure screensaver_components com.neilturner.aerialviews/
 | **OK** on an app | Open it |
 | **Hold OK** on an app | Menu: Move, Close App, Hide, App Info, Delete |
 | **Left** from the first column | Sidebar |
-| **Up** from the dock | Top bar: Home panel (wallpaper, style, rotation, Art Mode), Control Center, profile |
+| **Up** from the dock | Top bar: Home panel (wallpaper, rotation, Art Mode), Control Center, profile |
 | **Up** from the left half | The weather pill (press OK for the forecast) |
 | Sound-wave button (while music plays) | Playback and volume panel, plus **Show on Home Screen** |
 | ✕ on the music card | Hide it until the music changes |
@@ -183,8 +184,10 @@ adb shell settings put secure screensaver_components com.neilturner.aerialviews/
 
 ## Customising
 
-- **Wallpaper style.** Home panel → *Wallpaper Style*: **Clear** keeps the photo sharp behind the
-  glass (the tvOS 26 look), **Soft** blurs it.
+- **Wallpapers.** Home panel → *Wallpaper* and Home Settings → *Look & Glass* open the same
+  thumbnail picker. Add stills with `make wallpaper FILE=<path>` and animated clips with
+  `make video-wallpaper FILE=<path>`; files are stored locally on the TV. See the
+  [wallpaper source guide](docs/WALLPAPER_SOURCES.md) for high-resolution still and motion options.
 - **Rotation.** Home panel → *Rotate Wallpapers*: off, 15 minutes, hourly or daily.
 - **Weather location.** It uses the city from your TV's time zone (e.g. `Australia/Melbourne` → Melbourne).
 - **Profile name.** Defaults to the first name in `HomeActivity.profileName()`.
