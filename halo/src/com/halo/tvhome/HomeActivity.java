@@ -41,6 +41,7 @@ import java.util.function.IntConsumer;
 public class HomeActivity extends Activity
         implements ControlBar.Host, Sidebar.Host, NowPlayingCard.Listener {
     static boolean inFront;
+    private static volatile HomeActivity current;
 
     private SharedPreferences prefs;
     private SoundFx fx;
@@ -57,6 +58,10 @@ public class HomeActivity extends Activity
     private ImageView bgArt;
     private Bitmap wallpaperDock;
     private Bitmap glassSharp;
+    private Bitmap cachedSnap;
+    private boolean snapDirty = true;
+    private boolean snapBuilding;
+    private int snapVersion;
     private Runnable pendingCrossfade;
     private Bitmap pendingCrossfadeBmp;
     private int lastDockL, lastDockT, lastDockW, lastDockH;
@@ -130,12 +135,14 @@ public class HomeActivity extends Activity
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        current = this;
         Ui.init(this);
         prefs = getSharedPreferences("halo", MODE_PRIVATE);
         GlassConfig.init(prefs);
         fx = new SoundFx(this, prefs);
         repo = new AppRepo(this, prefs, Ui.dp(GridPanel.TILE_W * GridPanel.FOCUS_SCALE), Ui.dp(GridPanel.TILE_H * GridPanel.FOCUS_SCALE));
         buildViews();
+        LiquidGlass.warmup();
         decorFocusListener = (oldFocus, newFocus) -> {
             if (oldFocus != null && newFocus != null && oldFocus != newFocus && fx != null) fx.focus();
         };
@@ -159,6 +166,7 @@ public class HomeActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        if (current == this) current = null;
         clearPendingReveal();
         glassGen.incrementAndGet();
         ui.removeCallbacksAndMessages(null);
@@ -207,6 +215,9 @@ public class HomeActivity extends Activity
         wallpaperDock = null;
         pendingCrossfadeBmp = null;
         glassSharp = null;
+        if (cachedSnap != null && !cachedSnap.isRecycled()) cachedSnap.recycle();
+        cachedSnap = null;
+        FrostDrawable.clearBakedCache();
         if (!worker.isShutdown()) {
             try {
                 worker.execute(() -> {
@@ -259,6 +270,7 @@ public class HomeActivity extends Activity
         if (dirty) reload();
         syncVideo();
         ensureBackdropVisible();
+        markSnapDirty();
         boolean animate = pendingReturnAnim || Guard.isCovering();
         pendingReturnAnim = false;
         scheduleHomeReveal(animate);
@@ -321,8 +333,18 @@ public class HomeActivity extends Activity
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        resetHome(true);
+    }
+
+    /** Called by Guard when HOME is pressed while Halo Home is already in front. */
+    static void pressHome() {
+        HomeActivity a = current;
+        if (a != null && !a.isFinishing() && !a.isDestroyed()) a.resetHome(false);
+    }
+
+    /** Closes every panel and returns to the top row, like tvOS when HOME is pressed at home. */
+    private void resetHome(boolean reveal) {
         boolean hadOverlay = (inputs != null && inputs.isActive()) || anyOverlayOpen() || moving != null || currentRow > 0;
-        // Home pressed while already home: close everything and go back to the top, like tvOS.
         if (inputs != null && inputs.isActive()) {
             restoreHomeFromInputsImmediate();
             inputs.exitImmediate();
@@ -339,6 +361,7 @@ public class HomeActivity extends Activity
         setMainFocus(true);
         focusFirst();
         ensureBackdropVisible();
+        if (!reveal) return;
         boolean animate = Guard.isCovering() || hadOverlay;
         if (inFront) {
             scheduleHomeReveal(animate);
@@ -820,6 +843,7 @@ public class HomeActivity extends Activity
 
     /** Rebuilds the dock frost + baked optical lens refraction off the main thread. */
     private void rebuildGlass() {
+        markSnapDirty();
         final Bitmap src = wallpaper;
         final Bitmap art = (artKey != null && bgArt.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
                 ? ((android.graphics.drawable.BitmapDrawable) bgArt.getDrawable()).getBitmap() : null;
@@ -827,7 +851,9 @@ public class HomeActivity extends Activity
         if (srcFinal == null) return;
 
         final int gen = glassGen.incrementAndGet();
-        final int dockLeft = grid.dock.getLeft(), dockTop = grid.dock.getTop();
+        final int[] sp = new int[2];
+        screenPos(grid.dock, sp);
+        final int dockLeft = sp[0], dockTop = sp[1];
         final int dockW = grid.dock.getWidth(), dockH = grid.dock.getHeight();
         if (dockW > 0 && dockH > 0) {
             lastDockL = dockLeft;
@@ -835,8 +861,9 @@ public class HomeActivity extends Activity
             lastDockW = dockW;
             lastDockH = dockH;
         }
-        final int weatherLeft = topLeftRow.getLeft() + weather.getLeft();
-        final int weatherTop = topLeftRow.getTop() + weather.getTop();
+        screenPos(weather, sp);
+        final int weatherLeft = sp[0];
+        final int weatherTop = sp[1];
         final int weatherW = weather.getVisibility() == View.VISIBLE ? weather.getWidth() : 0;
         final int weatherH = weather.getVisibility() == View.VISIBLE ? weather.getHeight() : 0;
         if (weatherW > 0 && weatherH > 0) {
@@ -844,7 +871,8 @@ public class HomeActivity extends Activity
             lastWeatherH = weatherH;
         }
         final boolean barRest = isBarAtRest();
-        final int barLeft = controlBar.getLeft(), barTop = controlBar.getTop();
+        screenPos(controlBar, sp);
+        final int barLeft = sp[0], barTop = sp[1];
         final int barW = barRest ? controlBar.getWidth() : 0;
         final int barH = barRest ? controlBar.getHeight() : 0;
         if (barW > 0 && barH > 0) {
@@ -905,8 +933,23 @@ public class HomeActivity extends Activity
                 }
                 final Bitmap prevDock = wallpaperDock;
                 wallpaperDock = dock;
-                setGlass(dock, wLensFinal, bLensFinal, pillOptics);
-                grid.dock.setRefracted(refractedFinal);
+                int[] p = new int[2];
+                screenPos(grid.dock, p);
+                boolean dockOk = dockW > 0 && grid.dock.getWidth() == dockW && grid.dock.getHeight() == dockH
+                        && p[0] == dockLeft && p[1] == dockTop;
+                screenPos(weather, p);
+                boolean weatherOk = weatherW > 0 && weather.getVisibility() == View.VISIBLE
+                        && weather.getWidth() == weatherW && weather.getHeight() == weatherH
+                        && p[0] == weatherLeft && p[1] == weatherTop;
+                screenPos(controlBar, p);
+                boolean barOk = barW > 0 && barRest && controlBar.getWidth() == barW
+                        && controlBar.getHeight() == barH && p[0] == barLeft && p[1] == barTop;
+                if (!weatherOk && wLensFinal != null && !wLensFinal.isRecycled()) wLensFinal.recycle();
+                if (!barOk && bLensFinal != null && !bLensFinal.isRecycled()) bLensFinal.recycle();
+                if (!dockOk && refractedFinal != null && !refractedFinal.isRecycled()) refractedFinal.recycle();
+                setGlass(dock, weatherOk ? wLensFinal : null, barOk ? bLensFinal : null, pillOptics);
+                grid.dock.setRefracted(dockOk ? refractedFinal : null, dockW, dockH,
+                        Ui.dp(GridPanel.DOCK_RADIUS));
                 grid.dock.refreshGlass();
                 if (inputs != null) inputs.setGlassFrost(dock, null);
                 if (prevDock != null && prevDock != dock && prevDock != srcFinal
@@ -1203,6 +1246,20 @@ public class HomeActivity extends Activity
                 || drawableUsesBitmap(bgArt, b);
     }
 
+    /** View position in screen coordinates, unaffected by temporary view translations. */
+    private static void screenPos(View v, int[] out) {
+        int x = 0, y = 0;
+        View cur = v;
+        while (cur != null) {
+            x += cur.getLeft() - cur.getScrollX();
+            y += cur.getTop() - cur.getScrollY();
+            android.view.ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        out[0] = x;
+        out[1] = y;
+    }
+
     private boolean runWorker(Runnable r) {
         if (isDestroyed() || isFinishing() || worker.isShutdown()) return false;
         try {
@@ -1412,6 +1469,7 @@ public class HomeActivity extends Activity
         grid.dock.setScrolling(row != 0);
         content.animate().translationY(ty).setDuration(440).setInterpolator(Spring.SCROLL)
                 .setUpdateListener(a -> grid.dock.invalidate()).start();
+        ui.postDelayed(() -> markSnapDirty(), 500);
         float top = row == 0 ? 1f : 0f;
         nowPlaying.animate().alpha(top).setDuration(row == 0 ? 320 : 160).start();
         topLeftRow.animate().alpha(top).translationY(row == 0 ? 0 : -Ui.dp(12))
@@ -1945,8 +2003,77 @@ public class HomeActivity extends Activity
         sidebar.open(profileName(), clockText(), apps, snapshotBlurred());
     }
 
+    private void markSnapDirty() {
+        snapDirty = true;
+        snapVersion++;
+        scheduleSnapRefresh();
+    }
+
+    private void scheduleSnapRefresh() {
+        if (!snapDirty || snapBuilding || isFinishing() || isDestroyed()) return;
+        ui.removeCallbacks(snapRefreshTask);
+        ui.postDelayed(snapRefreshTask, 140);
+    }
+
+    private final Runnable snapRefreshTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!snapDirty || snapBuilding || isFinishing() || isDestroyed()) return;
+            if (anyOverlayOpen() || inputsActive) return;
+            snapBuilding = true;
+            final int version = snapVersion;
+            final Bitmap raw = captureHomeSnapshot();
+            if (raw == null) {
+                snapBuilding = false;
+                return;
+            }
+            boolean started = runWorker(() -> {
+                if (!GlassConfig.lighterMode()) Art.vibrantBlur(raw, 3, 3);
+                ui.post(() -> {
+                    snapBuilding = false;
+                    if (isFinishing() || isDestroyed()) {
+                        if (!raw.isRecycled()) raw.recycle();
+                        return;
+                    }
+                    Bitmap old = cachedSnap;
+                    cachedSnap = raw;
+                    if (version == snapVersion) snapDirty = false;
+                    if (old != null && old != raw && !old.isRecycled()) old.recycle();
+                    if (snapDirty) scheduleSnapRefresh();
+                });
+            });
+            if (!started) {
+                snapBuilding = false;
+                if (!raw.isRecycled()) raw.recycle();
+            }
+        }
+    };
+
     /** A small blurred picture of the screen as it is now, for frosted panels to sit on. */
     private Bitmap snapshotBlurred() {
+        Bitmap cached = cachedSnap;
+        if (cached != null && !cached.isRecycled()) {
+            try {
+                return cached.copy(Bitmap.Config.ARGB_8888, false);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        // First use before the precomputed cache is ready: compute once synchronously.
+        Bitmap b = captureHomeSnapshot();
+        if (b != null && !GlassConfig.lighterMode()) Art.vibrantBlur(b, 3, 3);
+        if (b != null) {
+            try {
+                if (cachedSnap == null || cachedSnap.isRecycled()) {
+                    cachedSnap = b.copy(Bitmap.Config.ARGB_8888, false);
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return b;
+    }
+
+    /** Small unblurred screen capture; blurring happens off the main thread. */
+    private Bitmap captureHomeSnapshot() {
         try {
             int rw = root.getWidth(), rh = root.getHeight();
             if (rw <= 0 || rh <= 0) return null;
@@ -1980,7 +2107,6 @@ public class HomeActivity extends Activity
                 c.scale(w / (float) rw, h / (float) rh);
                 root.draw(c);
             }
-            if (!GlassConfig.lighterMode()) Art.vibrantBlur(b, 3, 3);
             return b;
         } catch (Exception e) {
             return null;

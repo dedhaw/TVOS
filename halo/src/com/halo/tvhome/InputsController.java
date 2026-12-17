@@ -117,6 +117,8 @@ final class InputsController {
 
     private Bitmap dockFrost;
     private Bitmap dockRefracted;
+    private int dockRefrW, dockRefrH, dockRefrL, dockRefrT;
+    private float dockRefrR;
     private final AtomicInteger dockBakeGen = new AtomicInteger();
     private int lastDockW, lastDockH;
     private int lastRightW, lastRightH;
@@ -197,9 +199,17 @@ final class InputsController {
         dockBakeGen.incrementAndGet();
         this.dockFrost = dockFrost;
         this.dockRefracted = refracted;
+        if (refracted == null) {
+            dockRefrW = dockRefrH = dockRefrL = dockRefrT = 0;
+            dockRefrR = 0f;
+        }
         if (dockGlass != null) {
             dockGlass.setFrost(dockFrost);
-            dockGlass.setRefracted(refracted);
+            if (refracted != null && dockRefrW > 0 && dockRefrH > 0) {
+                dockGlass.setRefracted(refracted, dockRefrW, dockRefrH, dockRefrR);
+            } else {
+                dockGlass.setRefracted(null);
+            }
             dockGlass.refreshGlass();
         }
         if (dockFrost != null && !dockFrost.isRecycled()) {
@@ -318,6 +328,8 @@ final class InputsController {
         }
         dockFrost = null;
         dockRefracted = null;
+        dockRefrW = dockRefrH = dockRefrL = dockRefrT = 0;
+        dockRefrR = 0f;
         tvView = null;
         cards.clear();
     }
@@ -513,7 +525,9 @@ final class InputsController {
         dockGlass.radius = Ui.dp(24);
         dockGlass.setTranslationZ(-Ui.dp(6));
         if (dockFrost != null) dockGlass.setFrost(dockFrost);
-        if (dockRefracted != null) dockGlass.setRefracted(dockRefracted);
+        if (dockRefracted != null && dockRefrW > 0 && dockRefrH > 0) {
+            dockGlass.setRefracted(dockRefracted, dockRefrW, dockRefrH, dockRefrR);
+        }
         dockWrap.addView(dockGlass, new FrameLayout.LayoutParams(WRAP, WRAP));
 
         final int maxScrollW = Math.max(Ui.dp(240),
@@ -556,9 +570,7 @@ final class InputsController {
             if (w > 0 && h > 0 && (w != lastDockW || h != lastDockH)) {
                 lastDockW = w;
                 lastDockH = h;
-                if (dockRefracted == null) {
-                    scheduleDockGlassBake();
-                }
+                scheduleDockGlassBake();
             }
         });
 
@@ -1203,8 +1215,22 @@ final class InputsController {
                     if (!result.isRecycled()) result.recycle();
                     return;
                 }
+                int[] p = new int[2];
+                restingPosition(dockGlass, p);
+                if (dockGlass.getWidth() != w || dockGlass.getHeight() != h
+                        || Math.abs(dockGlass.radius - radius) > 0.75f
+                        || p[0] != left || p[1] != top || dockFrost != frostBmp
+                        || dockFrost == null || dockFrost.isRecycled()) {
+                    if (!result.isRecycled()) result.recycle();
+                    return;
+                }
                 dockRefracted = result;
-                dockGlass.setRefracted(result);
+                dockRefrW = w;
+                dockRefrH = h;
+                dockRefrL = left;
+                dockRefrT = top;
+                dockRefrR = radius;
+                dockGlass.setRefracted(result, w, h, radius);
                 dockGlass.refreshGlass();
             });
         });

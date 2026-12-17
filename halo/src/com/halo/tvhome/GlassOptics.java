@@ -100,6 +100,56 @@ final class GlassOptics {
         return new Builder(this);
     }
 
+    /** Stable hash of every field that affects a baked optical surface (for result caching). */
+    long signature() {
+        long h = 0x9E3779B97F4A7C15L;
+        h = mix(h, bendMode != null ? bendMode.ordinal() + 1 : 0);
+        h = mix(h, Float.floatToIntBits(refraction));
+        h = mix(h, Float.floatToIntBits(bendDepth));
+        h = mix(h, Float.floatToIntBits(bendCurve));
+        h = mix(h, Float.floatToIntBits(dispersion));
+        h = mix(h, Float.floatToIntBits(magnify));
+        h = mix(h, Float.floatToIntBits(zoom));
+        h = mix(h, Float.floatToIntBits(rimShine));
+        h = mix(h, Float.floatToIntBits(frost));
+        h = mix(h, Float.floatToIntBits(blurPx));
+        h = mix(h, Float.floatToIntBits(frostMix));
+        h = mix(h, Float.floatToIntBits(frostEdge));
+        h = mix(h, Float.floatToIntBits(saturation));
+        h = mix(h, Float.floatToIntBits(clearBlur));
+        h = mix(h, Float.floatToIntBits(clearBlurEdge));
+        h = mix(h, Float.floatToIntBits(lightStrength));
+        h = mix(h, Float.floatToIntBits(rim));
+        h = mix(h, Float.floatToIntBits(rimWidth));
+        h = mix(h, Float.floatToIntBits(bevel));
+        h = mix(h, Float.floatToIntBits(fresnel));
+        h = mix(h, Float.floatToIntBits(inner));
+        h = mix(h, Float.floatToIntBits(reflection));
+        h = mix(h, Float.floatToIntBits(caustic));
+        h = mix(h, Float.floatToIntBits(mirror));
+        h = mix(h, tintColor);
+        h = mix(h, surfaceColor);
+        h = mix(h, borderColor);
+        h = mix(h, Float.floatToIntBits(borderAlpha));
+        h = mix(h, Float.floatToIntBits(borderWidthPx));
+        h = mix(h, outlineColor);
+        h = mix(h, Float.floatToIntBits(outlineAlpha));
+        h = mix(h, Float.floatToIntBits(outlineWidthPx));
+        h = mix(h, Float.floatToIntBits(lightDirX));
+        h = mix(h, Float.floatToIntBits(lightDirY));
+        h = mix(h, Float.floatToIntBits(lightMix));
+        h = mix(h, Float.floatToIntBits(glowX));
+        h = mix(h, Float.floatToIntBits(glowY));
+        h = mix(h, Float.floatToIntBits(glowRadius));
+        h = mix(h, Float.floatToIntBits(glowAmount));
+        h = mix(h, clearPill ? 1 : 0);
+        return h;
+    }
+
+    private static long mix(long h, int v) {
+        return (h ^ (v & 0xFFFFFFFFL)) * 0x9E3779B185EBCA87L;
+    }
+
     static final class Builder {
         private BendMode bendMode = BendMode.EDGE;
         private float refraction = 1f;

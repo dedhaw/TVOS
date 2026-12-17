@@ -223,12 +223,12 @@ final class LiquidGlassGl {
           + "  float left = clamp(-dir.x, 0.0, 1.0);\n"
           + "  float down = clamp(dir.y, 0.0, 1.0);\n"
           + "  float innerBand = smoothstep(uBevel * -0.19, uBevel * -0.024, dist);\n"
-          + "  glass *= dim(1.0 - innerBand * (up + left * 0.6 + right * 0.3 + down * 0.15) * uInner * 2.2);\n"
+          + "  glass *= dim(vec3(1.0 - innerBand * (up + left * 0.6 + right * 0.3 + down * 0.15) * uInner * 2.2));\n"
           + "  float deepBand = smoothstep(uBevel * -0.73, uBevel * -0.13, dist);\n"
-          + "  glass *= dim(1.0 - deepBand * left * uInner * 2.0);\n"
+          + "  glass *= dim(vec3(1.0 - deepBand * left * uInner * 2.0));\n"
           + "  float hx = (dist + uBevel * 0.45) / (uBevel * 0.26);\n"
           + "  float ring = exp(-hx * hx);\n"
-          + "  glass *= dim(1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * uInner * 1.5);\n"
+          + "  glass *= dim(vec3(1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * uInner * 1.5));\n"
           + "\n"
           + "  // Rim light + fresnel + surrounding mirror.\n"
           + "  float fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 6.0);\n"
@@ -314,6 +314,8 @@ final class LiquidGlassGl {
     private static EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
     private static boolean initialized;
     private static boolean unavailable;
+    private static int transientFailures;
+    private static final int MAX_TRANSIENT_FAILURES = 3;
 
     private static int program;
     private static int vbo;
@@ -385,12 +387,18 @@ final class LiquidGlassGl {
                 Log.w(TAG, "eglMakeCurrent failed: 0x" + Integer.toHexString(EGL14.eglGetError()));
                 releaseLocked();
                 if (!ensureInit() || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                    unavailable = true;
-                    releaseLocked();
+                    failTransient();
                     return null;
                 }
             }
-            if (!ensureFbo(outW, outH)) return null;
+            if (!ensureFbo(outW, outH)) {
+                failTransient();
+                return null;
+            }
+            // Drain any stale error flag left by a previous attempt before rendering.
+            for (int i = 0; i < 8; i++) {
+                if (GLES30.glGetError() == GLES30.GL_NO_ERROR) break;
+            }
 
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
             GLES30.glViewport(0, 0, outW, outH);
@@ -499,27 +507,60 @@ final class LiquidGlassGl {
             int glErr = GLES30.glGetError();
             if (glErr != GLES30.GL_NO_ERROR) {
                 Log.w(TAG, "GL error during render: 0x" + Integer.toHexString(glErr));
-                unavailable = true;
-                releaseLocked();
+                failTransient();
                 return null;
             }
 
             readBuf.rewind();
             Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
             out.copyPixelsFromBuffer(readBuf);
+            transientFailures = 0;
             return out;
         } catch (Throwable t) {
             Log.w(TAG, "GLES30 render failed, falling back to CPU", t);
-            unavailable = true;
-            releaseLocked();
+            failTransient();
             return null;
+        }
+    }
+
+    private static void failTransient() {
+        releaseLocked();
+        if (++transientFailures >= MAX_TRANSIENT_FAILURES) {
+            unavailable = true;
         }
     }
 
     /** Tears down all EGL14 / GLES30 resources cleanly. Safe to call from {@link LiquidGlass#EXECUTOR}. */
     static synchronized void release() {
         unavailable = false;
+        transientFailures = 0;
         releaseLocked();
+    }
+
+    /**
+     * One-time off-main warm-up: initializes the shared EGL/GLES30 context, compiles and links
+     * the shader program, and validates a small offscreen FBO so the first visible bake is fast.
+     */
+    static synchronized void warmup() {
+        if (initialized || unavailable) return;
+        try {
+            if (!ensureInit()) return;
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                releaseLocked();
+                return;
+            }
+            for (int i = 0; i < 8; i++) {
+                if (GLES30.glGetError() == GLES30.GL_NO_ERROR) break;
+            }
+            if (!ensureFbo(8, 8)) {
+                releaseLocked();
+                return;
+            }
+            transientFailures = 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "GLES30 warmup failed", t);
+            releaseLocked();
+        }
     }
 
     private static boolean ensureInit() {
@@ -655,8 +696,6 @@ final class LiquidGlassGl {
         int status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
             Log.w(TAG, "FBO incomplete: 0x" + Integer.toHexString(status));
-            unavailable = true;
-            releaseLocked();
             return false;
         }
         fboW = w;

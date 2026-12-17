@@ -1111,14 +1111,24 @@ public final class InputActivity extends Activity {
             }
 
             final Bitmap dFinal = dLens;
+            final float dockRadius = dockGlass.radius;
             ui.post(() -> {
                 if (destroyed || gen != glassGen.get() || isFinishing() || isDestroyed()) {
                     recycleBitmap(dFinal);
                     return;
                 }
+                int[] p = new int[2];
+                restingPosition(dockGlass, p);
+                boolean geomOk = dockGlass.getWidth() == dockW && dockGlass.getHeight() == dockH
+                        && Math.abs(dockGlass.radius - dockRadius) <= 0.75f
+                        && p[0] == dockLoc[0] && p[1] == dockLoc[1];
                 if (dFinal != null) {
-                    dockGlass.setRefracted(dFinal);
-                    dockGlass.refreshGlass();
+                    if (geomOk) {
+                        dockGlass.setRefracted(dFinal, dockW, dockH, dockRadius);
+                        dockGlass.refreshGlass();
+                    } else if (!dFinal.isRecycled()) {
+                        dFinal.recycle();
+                    }
                 }
             });
         });

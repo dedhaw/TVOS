@@ -53,6 +53,8 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
     private Bitmap frostBmp;
     private BitmapShader refractedShader;
     private Bitmap refractedBmp;
+    private int bakedW, bakedH;
+    private float bakedRadius;
     private RadialGradient focusPoolShader;
     private RadialGradient focusRimShader;
     private RadialGradient glowShader;
@@ -102,8 +104,15 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
 
     /** Baked optical-lens refraction bitmap for the dock region, or null to use the shader. */
     void setRefracted(Bitmap b) {
+        setRefracted(b, getWidth(), getHeight(), radius);
+    }
+
+    void setRefracted(Bitmap b, int w, int h, float radiusPx) {
         final Bitmap prev = refractedBmp;
         refractedBmp = b;
+        bakedW = w;
+        bakedH = h;
+        bakedRadius = radiusPx;
         refractedShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         refracted.setShader(refractedShader);
         invalidate();
@@ -370,9 +379,12 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
         r.set(0, 0, w, h);
-        // Refracted backdrop: drawn at rest, not scrolling, when refraction is enabled.
+        // Refracted backdrop: drawn at rest, not scrolling, when refraction is enabled and the
+        // baked lens still matches this view's current geometry.
         boolean useRefracted = refractedShader != null && refractedBmp != null && !refractedBmp.isRecycled()
-                && !scrolling && GlassConfig.refract() && !GlassConfig.lighterMode();
+                && !scrolling && GlassConfig.refract() && !GlassConfig.lighterMode()
+                && bakedW > 0 && bakedH > 0 && w == bakedW && h == bakedH
+                && Math.abs(radius - bakedRadius) <= 0.75f;
         if (useRefracted) {
             m.reset();
             m.setScale(w / (float) refractedBmp.getWidth(), h / (float) refractedBmp.getHeight());
