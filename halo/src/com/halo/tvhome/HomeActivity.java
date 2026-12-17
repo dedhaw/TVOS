@@ -107,6 +107,10 @@ public class HomeActivity extends Activity
     private boolean pendingReturnAnim;
     private android.view.ViewTreeObserver.OnDrawListener pendingRevealDraw;
     private Runnable pendingRevealFallback;
+    private final int[] focusLoc = new int[2];
+    private final int[] pillLoc = new int[2];
+    private android.view.ViewTreeObserver.OnGlobalFocusChangeListener decorFocusListener;
+    private android.view.ViewTreeObserver.OnGlobalFocusChangeListener rootFocusListener;
 
     private final BroadcastReceiver packages = new BroadcastReceiver() {
         @Override
@@ -132,11 +136,12 @@ public class HomeActivity extends Activity
         fx = new SoundFx(this, prefs);
         repo = new AppRepo(this, prefs, Ui.dp(GridPanel.TILE_W * GridPanel.FOCUS_SCALE), Ui.dp(GridPanel.TILE_H * GridPanel.FOCUS_SCALE));
         buildViews();
-        getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+        decorFocusListener = (oldFocus, newFocus) -> {
             if (oldFocus != null && newFocus != null && oldFocus != newFocus && fx != null) fx.focus();
-        });
+        };
+        getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener(decorFocusListener);
         takeWallpaperExtra(getIntent());
-        applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         reload();
 
         IntentFilter pf = new IntentFilter();
@@ -158,6 +163,19 @@ public class HomeActivity extends Activity
         glassGen.incrementAndGet();
         ui.removeCallbacksAndMessages(null);
         pendingCrossfade = null;
+        if (decorFocusListener != null) {
+            android.view.View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            if (decor != null) {
+                android.view.ViewTreeObserver vto = decor.getViewTreeObserver();
+                if (vto.isAlive()) vto.removeOnGlobalFocusChangeListener(decorFocusListener);
+            }
+            decorFocusListener = null;
+        }
+        if (root != null && rootFocusListener != null) {
+            android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+            if (vto.isAlive()) vto.removeOnGlobalFocusChangeListener(rootFocusListener);
+            rootFocusListener = null;
+        }
         unregisterReceiver(packages);
         unregisterReceiver(ticks);
         if (fx != null) fx.release();
@@ -194,15 +212,18 @@ public class HomeActivity extends Activity
                 worker.execute(() -> {
                     recycleNow(w, ws, wd, pc);
                     for (Bitmap b : artBmps) recycleNow(b);
+                    LiquidGlass.releaseGl();
                 });
             } catch (java.util.concurrent.RejectedExecutionException ignored) {
                 recycleNow(w, ws, wd, pc);
                 for (Bitmap b : artBmps) recycleNow(b);
+                LiquidGlass.releaseGl();
             }
             worker.shutdown();
         } else {
             recycleNow(w, ws, wd, pc);
             for (Bitmap b : artBmps) recycleNow(b);
+            LiquidGlass.releaseGl();
         }
         super.onDestroy();
     }
@@ -299,7 +320,7 @@ public class HomeActivity extends Activity
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        if (takeWallpaperExtra(intent)) applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         boolean hadOverlay = (inputs != null && inputs.isActive()) || anyOverlayOpen() || moving != null || currentRow > 0;
         // Home pressed while already home: close everything and go back to the top, like tvOS.
         if (inputs != null && inputs.isActive()) {
@@ -630,7 +651,7 @@ public class HomeActivity extends Activity
                 applyWallpaperAsync(name);
             }
             @Override public void onWallpaperStyleChanged() {
-                applyWallpaperAsync(prefs.getString("wallpaper", "Coast"));
+                applyWallpaperAsync(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
             }
             @Override public void onRotationChanged() {
                 scheduleRotation();
@@ -685,7 +706,7 @@ public class HomeActivity extends Activity
         }, repo);
         root.addView(iconPicker, match());
 
-        root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldV, newV) -> {
+        rootFocusListener = (oldV, newV) -> {
             boolean inBar = newV != null && (isInside(newV, controlBar) || dropdown.isOpen());
             if (inBar) {
                 refreshCapsule();
@@ -694,8 +715,43 @@ public class HomeActivity extends Activity
             controlBar.setExpanded(inBar);
             if (newV instanceof AppTile) onTileFocused((AppTile) newV);
             else if (newV != null && (isInside(newV, nowPlaying) || isInside(newV, controlBar) || isInside(newV, topLeftRow))) setRow(0);
-        });
+            updateGlassFocusLight(newV);
+        };
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener(rootFocusListener);
         setContentView(root);
+    }
+
+    private void updateGlassFocusLight(View newFocus) {
+        if (newFocus == null) {
+            if (grid != null && grid.dock != null) grid.dock.clearFocusLight();
+            return;
+        }
+        newFocus.getLocationOnScreen(focusLoc);
+        float fx = focusLoc[0] + newFocus.getWidth() * 0.5f * newFocus.getScaleX();
+        float fy = focusLoc[1] + newFocus.getHeight() * 0.5f * newFocus.getScaleY();
+        if (grid != null && grid.dock != null) {
+            if (grid.isDockTile(newFocus)) grid.dock.setFocusLight(fx, fy);
+            else grid.dock.clearFocusLight();
+        }
+        aimPillLight(weather, fx, fy);
+        aimPillLight(controlBar, fx, fy);
+    }
+
+    private void aimPillLight(View pill, float fx, float fy) {
+        if (pill == null || pill.getWidth() <= 0 || pill.getHeight() <= 0) return;
+        android.graphics.drawable.Drawable bg = pill.getBackground();
+        if (!(bg instanceof FrostDrawable)) return;
+        pill.getLocationOnScreen(pillLoc);
+        float px = pillLoc[0] + pill.getWidth() * 0.5f * pill.getScaleX();
+        float py = pillLoc[1] + pill.getHeight() * 0.5f * pill.getScaleY();
+        float dx = fx - px;
+        float dy = fy - py;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > 1e-4f) {
+            ((FrostDrawable) bg).setLightDirection(dx / len, dy / len, 0.72f);
+        } else {
+            ((FrostDrawable) bg).setLightDirection(0f, 0f, 0f);
+        }
     }
 
     private static boolean isInside(View v, View parent) {
@@ -726,10 +782,10 @@ public class HomeActivity extends Activity
      * with baked crystal pill lenses when available.
      */
     private void setGlass(Bitmap frost) {
-        setGlass(frost, null, null);
+        setGlass(frost, null, null, null);
     }
 
-    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap barLens) {
+    private void setGlass(Bitmap frost, Bitmap weatherLens, Bitmap barLens, GlassOptics pillOptics) {
         grid.dock.setFrost(frost);
         // The top pills are Apple's *clear* glass: the backdrop shows through almost unchanged
         // (a whisper of darkening), with a bright rim catching the light.
@@ -741,21 +797,28 @@ public class HomeActivity extends Activity
         float r = Ui.dp(ControlBar.HEIGHT / 2f);
         int bgAlpha = controlBar.getBackground() != null ? controlBar.getBackground().getAlpha() : 255;
         int cl = GlassConfig.clarity();
+        GlassOptics optics = pillOptics != null
+                ? pillOptics
+                : GlassOptics.clearPill(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
         int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
         android.graphics.drawable.Drawable oldW = weather.getBackground();
         android.graphics.drawable.Drawable oldB = controlBar.getBackground();
         FrostDrawable wfd = new FrostDrawable(weather, sharp, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), optics);
         wfd.setRefracted(weatherLens);
         weather.setBackground(wfd);
         FrostDrawable bfd = new FrostDrawable(controlBar, sharp, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), optics);
         bfd.setRefracted(barLens);
         controlBar.setBackground(bfd);
         controlBar.getBackground().setAlpha(bgAlpha);
         if (oldW instanceof FrostDrawable) ((FrostDrawable) oldW).releaseRefracted();
         if (oldB instanceof FrostDrawable) ((FrostDrawable) oldB).releaseRefracted();
+        View curFocus = getCurrentFocus();
+        if (curFocus != null) {
+            updateGlassFocusLight(curFocus);
+        }
     }
 
     /** Rebuilds the dock frost + baked optical lens refraction off the main thread. */
@@ -800,7 +863,10 @@ public class HomeActivity extends Activity
             if (gen != glassGen.get() || srcFinal.isRecycled()) return;
             final int cl = GlassConfig.clarity();
             final boolean disp = GlassConfig.dispersion();
+            final boolean mirror = GlassConfig.rimMirror();
             final boolean doRefract = GlassConfig.refract() && !GlassConfig.lighterMode();
+            final GlassOptics dockOptics = GlassOptics.dock(cl, disp, mirror);
+            final GlassOptics pillOptics = GlassOptics.clearPill(cl, disp, mirror);
             Bitmap dock = Art.toScreen(Art.dockBlur(srcFinal, cl), dm);
             Bitmap refracted = null;
             Bitmap wLens = null;
@@ -808,23 +874,23 @@ public class HomeActivity extends Activity
             if (doRefract) {
                 if (dockW > 0 && dockH > 0) {
                     try {
-                        refracted = LiquidGlass.bakeSurface(srcFinal, dock, dockLeft, dockTop,
-                                dockW, dockH, Ui.dp(GridPanel.DOCK_RADIUS), cl, false, disp);
+                        refracted = LiquidGlass.bake(srcFinal, dock, dockLeft, dockTop,
+                                dockW, dockH, Ui.dp(GridPanel.DOCK_RADIUS), dockOptics);
                     } catch (Exception ignored) {
                     }
                 }
                 float pillR = Ui.dp(ControlBar.HEIGHT / 2f);
                 if (weatherW > 0 && weatherH > 0) {
                     try {
-                        wLens = LiquidGlass.bakeSurface(srcFinal, dock, weatherLeft, weatherTop,
-                                weatherW, weatherH, pillR, cl, true, disp);
+                        wLens = LiquidGlass.bake(srcFinal, dock, weatherLeft, weatherTop,
+                                weatherW, weatherH, pillR, pillOptics);
                     } catch (Exception ignored) {
                     }
                 }
                 if (barW > 0 && barH > 0) {
                     try {
-                        bLens = LiquidGlass.bakeSurface(srcFinal, dock, barLeft, barTop,
-                                barW, barH, pillR, cl, true, disp);
+                        bLens = LiquidGlass.bake(srcFinal, dock, barLeft, barTop,
+                                barW, barH, pillR, pillOptics);
                     } catch (Exception ignored) {
                     }
                 }
@@ -842,7 +908,7 @@ public class HomeActivity extends Activity
                 }
                 final Bitmap prevDock = wallpaperDock;
                 wallpaperDock = dock;
-                setGlass(dock, wLensFinal, bLensFinal);
+                setGlass(dock, wLensFinal, bLensFinal, pillOptics);
                 grid.dock.setRefracted(refractedFinal);
                 grid.dock.refreshGlass();
                 if (inputs != null) inputs.setGlassFrost(dock, null);
@@ -874,7 +940,7 @@ public class HomeActivity extends Activity
         if (fx != null) fx.release();
         fx = new SoundFx(this, prefs);
         reload();
-        applyWallpaper(prefs.getString("wallpaper", "Coast"));
+        applyWallpaper(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         updateClock();
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
         applyWeatherSettings(false);
@@ -909,6 +975,9 @@ public class HomeActivity extends Activity
     }
 
     private void openWeather() {
+        if (weather != null && weather.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) weather.getBackground()).triggerGlow(0.5f, 0.5f);
+        }
         org.json.JSONObject f = Weather.cachedFull(this);
         if (f == null) {
             Toast.makeText(this, "Loading weather…", Toast.LENGTH_SHORT).show();
@@ -1220,7 +1289,7 @@ public class HomeActivity extends Activity
         List<String> pool = new ArrayList<>();
         for (java.io.File f : Scenery.photos(this)) pool.add("Photo: " + f.getName());
         if (pool.size() < 2) pool = Scenery.all(this);
-        String cur = prefs.getString("wallpaper", "Coast");
+        String cur = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
         String next = pool.get((pool.indexOf(cur) + 1) % pool.size());
         prefs.edit().putString("wallpaper", next).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
         applyWallpaperAsync(next);
@@ -1230,7 +1299,7 @@ public class HomeActivity extends Activity
         openMenu("Wallpaper Style", "Clear lets the glass show the full picture",
                 new String[] {"Clear (Unblurred)", "Soft (Blurred)"}, i -> {
                     prefs.edit().putBoolean("wallpaper_clear", i == 0).apply();
-                    applyWallpaperAsync(prefs.getString("wallpaper", "Coast"));
+                    applyWallpaperAsync(prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
                 });
     }
 
@@ -1285,7 +1354,16 @@ public class HomeActivity extends Activity
         label.setText(e.label);
         AppTile t = new AppTile(this, e, label);
         t.setOnClickListener(v -> {
-            if (moving == null) launchApp(((AppTile) v).app);
+            if (moving == null) {
+                AppTile tile = (AppTile) v;
+                if (grid != null && grid.dock != null && grid.isDockTile(tile)) {
+                    tile.getLocationOnScreen(focusLoc);
+                    float cx = focusLoc[0] + tile.getWidth() * 0.5f * tile.getScaleX();
+                    float cy = focusLoc[1] + tile.getHeight() * 0.5f * tile.getScaleY();
+                    grid.dock.pulsePress(cx, cy);
+                }
+                launchApp(tile.app);
+            }
         });
         t.setOnLongClickListener(v -> {
             if (moving == null) showAppOptions((AppTile) v);
@@ -1952,6 +2030,12 @@ public class HomeActivity extends Activity
 
     @Override
     public void openPanel(int which, View anchor) {
+        if (anchor != null && anchor.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) anchor.getBackground()).triggerGlow(0.5f, 0.5f);
+        } else if (controlBar != null && controlBar.getBackground() instanceof FrostDrawable
+                && (anchor == null || isInside(anchor, controlBar))) {
+            ((FrostDrawable) controlBar.getBackground()).triggerGlow(0.5f, 0.5f);
+        }
         if (which == ControlBar.INPUTS) {
             openInputs();
             return;
@@ -2038,9 +2122,9 @@ public class HomeActivity extends Activity
         }
     }
 
-    /** "Photo: Big Sur Horizon.jpg" or "Video: Coast.mp4" reads as "Big Sur Horizon" / "Coast". */
+    /** "Photo: Big Sur Horizon.jpg" or "Video: Lagoon.mp4" reads as "Big Sur Horizon" / "Lagoon". */
     private String prettyWallpaper() {
-        return prefs.getString("wallpaper", "Coast").replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
+        return prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER).replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", "");
     }
 
     /** Now playing: track, transport and volume, laid out as even tile rows. */

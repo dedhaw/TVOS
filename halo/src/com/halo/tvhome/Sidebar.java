@@ -1,18 +1,19 @@
 package com.halo.tvhome;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Outline;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -47,11 +48,14 @@ final class Sidebar extends FrameLayout {
     private final FrameLayout panel;
     private final ScrollView scroller;
     private View homeRow;
+    private ValueAnimator panelAnim;
+    private boolean open;
 
     Sidebar(Context c, Host host) {
         super(c);
         this.host = host;
         setClickable(true);
+        setClipChildren(false);
 
         panel = new FrameLayout(c);
         panel.setOutlineProvider(new ViewOutlineProvider() {
@@ -64,6 +68,7 @@ final class Sidebar extends FrameLayout {
         // focused row's shadow.
         panel.setElevation(Ui.dp(18));
         panel.setClipChildren(false);
+        panel.setClipToPadding(false);
         LayoutParams plp = new LayoutParams(Ui.dp(WIDTH), -1);
         plp.setMargins(Ui.dp(MARGIN), Ui.dp(MARGIN), 0, Ui.dp(MARGIN));
         addView(panel, plp);
@@ -79,6 +84,7 @@ final class Sidebar extends FrameLayout {
         list = new LinearLayout(c);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setClipChildren(false);
+        list.setClipToPadding(false);
         sv.addView(list, new ScrollView.LayoutParams(-1, -2));
         setVisibility(GONE);
     }
@@ -89,11 +95,17 @@ final class Sidebar extends FrameLayout {
     }
 
     boolean isOpen() {
-        return getVisibility() == VISIBLE;
+        return open;
     }
 
     /** @param behind a small, already blurred snapshot of the whole screen, or null. */
     void open(String name, CharSequence clock, List<AppEntry> apps, Bitmap behind) {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        releasePanelFrost();
+        this.open = true;
         Context c = getContext();
         panel.setBackground(frost(behind));
         list.removeAllViews();
@@ -142,9 +154,25 @@ final class Sidebar extends FrameLayout {
 
         scroller.scrollTo(0, 0);
         setVisibility(VISIBLE);
+        final float startTx = -Ui.dp(28);
         panel.setAlpha(0f);
-        panel.setTranslationX(-Ui.dp(28));
-        panel.animate().alpha(1f).translationX(0).setDuration(380).setInterpolator(Spring.PANEL).start();
+        panel.setTranslationX(startTx);
+        final ValueAnimator openAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = openAnim;
+        openAnim.setDuration(380);
+        openAnim.setInterpolator(Spring.LIQUID_OPEN);
+        openAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            panel.setAlpha(Math.max(0f, Math.min(1f, t)));
+            panel.setTranslationX(startTx * (1f - t));
+        });
+        openAnim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == openAnim) panelAnim = null;
+            }
+        });
+        openAnim.start();
         homeRow.requestFocus();
     }
 
@@ -152,18 +180,97 @@ final class Sidebar extends FrameLayout {
     private Drawable frost(Bitmap behind) {
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        GlassOptics sidebarOptics = GlassOptics.sidebar(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(panel, snap, Ui.dp(RADIUS),
                 GlassConfig.sidebarWashTop(cl), GlassConfig.sidebarWashBottom(cl),
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), false);
-        if (snap != null) fd.bakeRefractionAsync(snap, cl, GlassConfig.dispersion());
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), sidebarOptics);
+        if (snap != null) fd.bakeRefractionAsync(snap, sidebarOptics);
         return fd;
     }
 
     void close() {
-        if (!isOpen()) return;
-        panel.animate().alpha(0f).translationX(-Ui.dp(20)).setDuration(180).setInterpolator(AppTile.EASE)
-                .withEndAction(() -> setVisibility(GONE)).start();
+        if (!open) return;
+        open = false;
         host.onSidebarClosed();
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        if (!isAttachedToWindow() || GlassConfig.lighterMode()) {
+            finishClose();
+            return;
+        }
+        final float startAlpha = panel.getAlpha();
+        final float startTx = panel.getTranslationX();
+        final float endTx = -Ui.dp(20);
+        final ValueAnimator closeAnim = ValueAnimator.ofFloat(0f, 1f);
+        panelAnim = closeAnim;
+        closeAnim.setDuration(240);
+        closeAnim.setInterpolator(Spring.LIQUID_CLOSE);
+        closeAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            panel.setAlpha(Math.max(0f, Math.min(1f, startAlpha * (1f - t))));
+            panel.setTranslationX(startTx + (endTx - startTx) * t);
+        });
+        closeAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (panelAnim == closeAnim) panelAnim = null;
+                if (!cancelled && !open) {
+                    finishClose();
+                }
+            }
+        });
+        closeAnim.start();
+    }
+
+    private void finishClose() {
+        setVisibility(GONE);
+        panel.setAlpha(1f);
+        panel.setTranslationX(0f);
+        list.removeAllViews();
+        homeRow = null;
+        releasePanelFrost();
+    }
+
+    private void releasePanelFrost() {
+        Drawable bg = panel.getBackground();
+        panel.setBackground(null);
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).releaseRefracted();
+        }
+    }
+
+    private void triggerPanelGlow(View row) {
+        Drawable bg = panel.getBackground();
+        if (!(bg instanceof FrostDrawable) || panel.getHeight() <= 0) return;
+        float centerY = row.getHeight() * 0.5f;
+        View cur = row;
+        while (cur != null && cur != panel) {
+            centerY += cur.getTop() - cur.getScrollY();
+            ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        if (cur == panel) {
+            ((FrostDrawable) bg).triggerGlow(0.5f, centerY / panel.getHeight());
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (panelAnim != null) {
+            panelAnim.cancel();
+            panelAnim = null;
+        }
+        releasePanelFrost();
+        super.onDetachedFromWindow();
     }
 
     private int firstRowIndex() {
@@ -221,8 +328,7 @@ final class Sidebar extends FrameLayout {
         r.setPadding(Ui.dp(ROW_PAD), 0, Ui.dp(10), 0);
         r.setBackground(Glass.softRow(HIGHLIGHT_RADIUS));
         r.setFocusable(true);
-        r.setOnFocusChangeListener((v, f) -> {
-            v.animate().translationZ(f ? Ui.dp(2) : 0).setDuration(180).setInterpolator(AppTile.EASE).start();
+        Glass.interactive(r, 1.03f, true, (v, f) -> {
             // The header above the first row can't take focus, so scroll it back into view
             // ourselves when the top row is reached; otherwise the list stops short of the top.
             if (f && list.indexOfChild(v) <= firstRowIndex()) scroller.post(() -> scroller.smoothScrollTo(0, 0));
@@ -238,7 +344,10 @@ final class Sidebar extends FrameLayout {
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1f);
         tl.leftMargin = Ui.dp(10);
         r.addView(t, tl);
-        r.setOnClickListener(v -> click.run());
+        r.setOnClickListener(v -> {
+            triggerPanelGlow(v);
+            click.run();
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(ROW_H));
         lp.bottomMargin = Ui.dp(ROW_GAP);
         list.addView(r, lp);

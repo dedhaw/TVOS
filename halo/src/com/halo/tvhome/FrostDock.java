@@ -7,37 +7,71 @@ import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.view.Choreographer;
 import android.view.View;
 
 /**
- * The dock's glass: draws the refracted/frosted wallpaper behind the dock, then a deep
- * translucent tint, a 160° diagonal specular sheen, an upper curved meniscus reflection,
- * an optical thickness inner shadow, an optional chromatic prism bevel, a directional Fresnel
- * rim, and a top-edge catchlight. Corners are concentric with the icons: dock radius = icon radius + padding.
+ * The dock's Liquid Glass surface: renders the baked {@code bilalgursen/liquid-glass}
+ * refraction bitmap cleanly at rest (with only live focus-tracking catchlight / pointer bloom
+ * and press glow layered on top), or falls back to the screen-space frost shader with full
+ * optical layers while scrolling, before baking finishes, or in lighter mode.
+ * Corners are concentric with the icons: dock radius = icon radius + padding.
  */
-final class FrostDock extends View {
+final class FrostDock extends View implements Choreographer.FrameCallback {
+    private static final float GLOW_HOLD_SEC = 0.16f;
+    private static final float LIGHT_EPS = 0.002f;
+
     private final Paint frost = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint refracted = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint meniscus = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint caustic = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint innerShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint prismRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint topCatchlight = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint focusPoolPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint focusRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private final Matrix m = new Matrix();
+    private final Matrix lightMatrix = new Matrix();
+    private final Matrix glowMatrix = new Matrix();
     private final RectF r = new RectF();
     private final int[] loc = new int[2];
+
+    private final GlassSpring.State focusX = new GlassSpring.State();
+    private final GlassSpring.State focusLight = new GlassSpring.State();
+    private final GlassSpring.State glow = new GlassSpring.State();
+
     private BitmapShader shader;
     private Bitmap frostBmp;
     private BitmapShader refractedShader;
     private Bitmap refractedBmp;
+    private RadialGradient focusPoolShader;
+    private RadialGradient focusRimShader;
+    private RadialGradient glowShader;
+
     private float rimHalf;
     private float innerShadowIn;
     private float prismIn;
     private float topCatchHalf;
+    private float outlineHalf;
+    private float focusRimHalf;
+
+    private float focusTargetX;
+    private boolean focusActive;
+    private float glowX;
+    private float glowY;
+    private float glowHold;
+    private boolean frameScheduled;
+    private long lastFrameNanos;
+
     float radius;
     /** When true, scroll state is active — use the screen-space shader instead of refraction. */
     private boolean scrolling;
@@ -48,6 +82,8 @@ final class FrostDock extends View {
         prismRim.setStyle(Paint.Style.STROKE);
         rim.setStyle(Paint.Style.STROKE);
         topCatchlight.setStyle(Paint.Style.STROKE);
+        outline.setStyle(Paint.Style.STROKE);
+        focusRimPaint.setStyle(Paint.Style.STROKE);
         setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
             public void getOutline(View v, android.graphics.Outline o) {
@@ -95,36 +131,211 @@ final class FrostDock extends View {
 
     /** Re-applies paints after a GlassConfig change (clarity, lighter mode, refraction). */
     void refreshGlass() {
+        if (GlassConfig.lighterMode()) {
+            snapDynamicOff();
+        }
         onSizeChanged(getWidth(), getHeight(), getWidth(), getHeight());
         invalidate();
+    }
+
+    /**
+     * Tracks the focused dock tile in screen coordinates, sliding {@code focusX} with
+     * {@link GlassSpring#SLIDE} and rising {@code focusLight} with {@link GlassSpring#LIGHT_RISE}.
+     */
+    void setFocusLight(float screenX, float screenY) {
+        getLocationOnScreen(loc);
+        float lx = screenX - loc[0];
+        int w = getWidth();
+        if (w > 0) lx = GlassSpring.clamp(lx, 0f, w);
+
+        if (GlassConfig.lighterMode()) {
+            focusTargetX = lx;
+            focusX.snap(lx);
+            snapDynamicOff();
+            invalidate();
+            return;
+        }
+        if (!GlassConfig.springPhysics()) {
+            focusTargetX = lx;
+            focusX.snap(lx);
+            focusActive = true;
+            focusLight.snap(1f);
+            stopChoreographer();
+            invalidate();
+            return;
+        }
+        if (!focusActive && focusLight.x <= LIGHT_EPS) {
+            focusX.snap(lx);
+        }
+        focusTargetX = lx;
+        focusActive = true;
+        ensureRunning();
+    }
+
+    /** Fades the dock focus rim catchlight and pointer bloom back to 0 using {@link GlassSpring#LIGHT_FADE}. */
+    void clearFocusLight() {
+        focusActive = false;
+        if (GlassConfig.lighterMode() || !GlassConfig.springPhysics()) {
+            focusLight.snap(0f);
+            if (!hasActiveSprings()) stopChoreographer();
+            invalidate();
+            return;
+        }
+        if (focusLight.x != 0f || focusLight.v != 0f) {
+            ensureRunning();
+        }
+    }
+
+    /**
+     * Triggers a press {@code GLOW} radial bloom at the pressed tile's screen position
+     * using {@link GlassSpring#GLOW_RISE}, a 0.16s hold, and {@link GlassSpring#GLOW_FADE}.
+     */
+    void pulsePress(float screenX, float screenY) {
+        if (GlassConfig.lighterMode() || !GlassConfig.springPhysics()) {
+            glow.snap(0f);
+            glowHold = 0f;
+            if (!hasActiveSprings()) stopChoreographer();
+            invalidate();
+            return;
+        }
+        getLocationOnScreen(loc);
+        glowX = screenX - loc[0];
+        glowY = screenY - loc[1];
+        glowHold = GLOW_HOLD_SEC;
+        ensureRunning();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (!GlassConfig.lighterMode() && GlassConfig.springPhysics() && hasActiveSprings()) {
+            ensureRunning();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        stopChoreographer();
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    public void doFrame(long frameTimeNanos) {
+        frameScheduled = false;
+        if (!isAttachedToWindow()) {
+            lastFrameNanos = 0L;
+            return;
+        }
+        if (GlassConfig.lighterMode()) {
+            snapDynamicOff();
+            invalidate();
+            return;
+        }
+        float dt = lastFrameNanos == 0L ? (1f / 60f) : (frameTimeNanos - lastFrameNanos) * 1e-9f;
+        lastFrameNanos = frameTimeNanos;
+        dt = GlassSpring.clamp(dt, 0f, 0.05f);
+
+        boolean moving = false;
+        if (focusX.x != focusTargetX || focusX.v != 0f) {
+            moving |= GlassSpring.step(focusX, focusTargetX, GlassSpring.SLIDE, dt);
+        }
+        float lightTarget = focusActive ? 1f : 0f;
+        if (focusLight.x != lightTarget || focusLight.v != 0f) {
+            moving |= GlassSpring.step(focusLight, lightTarget,
+                    focusActive ? GlassSpring.LIGHT_RISE : GlassSpring.LIGHT_FADE, dt);
+        }
+        boolean glowHolding = glowHold > 0f;
+        if (glowHolding) glowHold = Math.max(0f, glowHold - dt);
+        if (glowHolding || glow.x != 0f || glow.v != 0f) {
+            moving |= GlassSpring.step(glow, glowHolding ? 1f : 0f,
+                    glowHolding ? GlassSpring.GLOW_RISE : GlassSpring.GLOW_FADE, dt);
+            moving |= glowHolding;
+        }
+
+        invalidate();
+
+        if (moving && isAttachedToWindow()) {
+            frameScheduled = true;
+            Choreographer.getInstance().postFrameCallback(this);
+        } else {
+            lastFrameNanos = 0L;
+        }
+    }
+
+    private boolean hasActiveSprings() {
+        float lightTarget = focusActive ? 1f : 0f;
+        return focusX.x != focusTargetX || focusX.v != 0f
+                || focusLight.x != lightTarget || focusLight.v != 0f
+                || glow.x != 0f || glow.v != 0f || glowHold > 0f;
+    }
+
+    private void snapDynamicOff() {
+        stopChoreographer();
+        focusActive = false;
+        focusLight.snap(0f);
+        glow.snap(0f);
+        glowHold = 0f;
+    }
+
+    private void ensureRunning() {
+        if (!isAttachedToWindow() || frameScheduled) return;
+        frameScheduled = true;
+        lastFrameNanos = 0L;
+        Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    private void stopChoreographer() {
+        if (frameScheduled) {
+            Choreographer.getInstance().removeFrameCallback(this);
+            frameScheduled = false;
+        }
+        lastFrameNanos = 0L;
+    }
+
+    private static int clampByte(float v) {
+        int a = Math.round(v * 255f);
+        return a < 0 ? 0 : (a > 255 ? 255 : a);
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         if (w <= 0 || h <= 0) return;
         int cl = GlassConfig.clarity();
+
+        float outlineW = Math.max(1f, 0.5f * Ui.density);
+        outline.setStrokeWidth(outlineW);
+        outline.setColor(0x2B000000);
+        outlineHalf = outlineW * 0.5f;
+
         float rimW = Math.max(1f, Ui.density * 1.1f);
         rim.setStrokeWidth(rimW);
-        rimHalf = rimW * 0.5f;
+        rimHalf = outlineW + rimW * 0.5f;
 
         innerShadow.setStrokeWidth(Math.max(1f, Ui.density * 1.25f));
         innerShadow.setColor(GlassConfig.rimInnerShadow(cl));
-        innerShadowIn = rimW + Ui.density * 0.75f;
+        innerShadowIn = outlineW + rimW + Ui.density * 0.75f;
 
         prismRim.setStrokeWidth(Math.max(1f, Ui.density * 1.25f));
-        prismIn = Ui.density * 0.9f;
+        prismIn = outlineW + Ui.density * 0.9f;
 
         float topW = Math.max(1f, Ui.density);
         topCatchlight.setStrokeWidth(topW);
-        topCatchHalf = topW * 0.5f;
+        topCatchHalf = outlineW + topW * 0.5f;
+
+        float focusRimW = Math.max(1.5f, Ui.density * 1.5f);
+        focusRimPaint.setStrokeWidth(focusRimW);
+        focusRimHalf = focusRimW * 0.5f;
 
         tint.setColor(GlassConfig.lighterMode() ? GlassConfig.dockTintLighter(cl) : GlassConfig.dockTint(cl));
         sheen.setShader(new LinearGradient(0, 0, w * 0.40f, h,
                 new int[] {GlassConfig.sheenTop(cl), 0x0CFFFFFF, 0x03FFFFFF, GlassConfig.sheenBottom(cl)},
                 new float[] {0f, 0.36f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-        meniscus.setShader(new LinearGradient(0, 0, 0, Math.max(1f, h * 0.32f),
-                new int[] {0x36FFFFFF, 0x0CFFFFFF, 0x00FFFFFF},
+        meniscus.setShader(new LinearGradient(0, 0, 0, Math.max(1f, h * 0.34f),
+                new int[] {0x3CFFFBF4, 0x10FFFBF4, 0x00FFFBF4},
                 new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+        caustic.setShader(new LinearGradient(0, Math.max(0f, h * 0.68f), 0, h,
+                new int[] {0x00FFEBD8, 0x14FFEBD8, 0x2EFFEBD8},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
         prismRim.setShader(new LinearGradient(0, 0, w * 0.65f, h,
                 new int[] {GlassConfig.prismCool(cl), 0x00FFFFFF, 0x00FFFFFF, GlassConfig.prismWarm(cl)},
                 new float[] {0f, 0.35f, 0.68f, 1f}, Shader.TileMode.CLAMP));
@@ -134,6 +345,24 @@ final class FrostDock extends View {
         topCatchlight.setShader(new LinearGradient(0, 0, 0, Math.max(1f, h * 0.24f),
                 new int[] {0xC0FFFFFF, 0x24FFFFFF, 0x00FFFFFF},
                 new float[] {0f, 0.4f, 1f}, Shader.TileMode.CLAMP));
+
+        float poolRad = Math.max(h * 1.15f, w * 0.16f);
+        focusPoolShader = new RadialGradient(0f, 0f, poolRad,
+                new int[] {0x42FFFDF8, 0x1CFFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+        focusPoolPaint.setShader(focusPoolShader);
+
+        float focusRimRad = Math.max(h * 1.10f, w * 0.15f);
+        focusRimShader = new RadialGradient(0f, 0f, focusRimRad,
+                new int[] {0xE6FFFFFF, 0x66FFFBF4, 0x00FFFFFF},
+                new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+        focusRimPaint.setShader(focusRimShader);
+
+        float glowRad = Math.max(h * 1.45f, w * 0.18f);
+        glowShader = new RadialGradient(0f, 0f, glowRad,
+                new int[] {0x8CFFFFFF, 0x48FFFDF6, 0x16FFFFFF, 0x00FFFFFF},
+                new float[] {0f, 0.28f, 0.62f, 1f}, Shader.TileMode.CLAMP);
+        glowPaint.setShader(glowShader);
     }
 
     @Override
@@ -149,7 +378,11 @@ final class FrostDock extends View {
             m.setScale(w / (float) refractedBmp.getWidth(), h / (float) refractedBmp.getHeight());
             refractedShader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, refracted);
-        } else if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
+            drawDynamicLights(c, w, h);
+            return;
+        }
+
+        if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
             getLocationOnScreen(loc);
             m.setTranslate(-loc[0], -loc[1]);
             shader.setLocalMatrix(m);
@@ -158,26 +391,66 @@ final class FrostDock extends View {
         c.drawRoundRect(r, radius, radius, tint);
         c.drawRoundRect(r, radius, radius, sheen);
         c.drawRoundRect(r, radius, radius, meniscus);
+        c.drawRoundRect(r, radius, radius, caustic);
 
-        // Optical thickness inner shadow groove inside the rim (skip when baked refraction already includes it).
-        if (!useRefracted) {
-            r.set(0, 0, w, h);
-            r.inset(innerShadowIn, innerShadowIn);
-            c.drawRoundRect(r, Math.max(0f, radius - innerShadowIn), Math.max(0f, radius - innerShadowIn), innerShadow);
-        }
+        r.set(0, 0, w, h);
+        r.inset(innerShadowIn, innerShadowIn);
+        float innerR = Math.max(0f, radius - innerShadowIn);
+        c.drawRoundRect(r, innerR, innerR, innerShadow);
 
         if (GlassConfig.dispersion() && !GlassConfig.lighterMode()) {
             r.set(0, 0, w, h);
             r.inset(prismIn, prismIn);
-            c.drawRoundRect(r, Math.max(0f, radius - prismIn), Math.max(0f, radius - prismIn), prismRim);
+            float prismR = Math.max(0f, radius - prismIn);
+            c.drawRoundRect(r, prismR, prismR, prismRim);
         }
 
         r.set(0, 0, w, h);
         r.inset(rimHalf, rimHalf);
-        c.drawRoundRect(r, Math.max(0f, radius - rimHalf), Math.max(0f, radius - rimHalf), rim);
+        float rimR = Math.max(0f, radius - rimHalf);
+        c.drawRoundRect(r, rimR, rimR, rim);
 
         r.set(0, 0, w, h);
         r.inset(topCatchHalf, topCatchHalf);
-        c.drawRoundRect(r, Math.max(0f, radius - topCatchHalf), Math.max(0f, radius - topCatchHalf), topCatchlight);
+        float catchR = Math.max(0f, radius - topCatchHalf);
+        c.drawRoundRect(r, catchR, catchR, topCatchlight);
+
+        r.set(0, 0, w, h);
+        r.inset(outlineHalf, outlineHalf);
+        float outlineR = Math.max(0f, radius - outlineHalf);
+        c.drawRoundRect(r, outlineR, outlineR, outline);
+
+        drawDynamicLights(c, w, h);
+    }
+
+    private void drawDynamicLights(Canvas c, int w, int h) {
+        if (GlassConfig.lighterMode()) return;
+        if (focusLight.x > LIGHT_EPS) {
+            int lightAlpha = clampByte(focusLight.x);
+            if (focusPoolShader != null) {
+                lightMatrix.setScale(1.35f, 0.85f);
+                lightMatrix.postTranslate(focusX.x, h * 0.18f);
+                focusPoolShader.setLocalMatrix(lightMatrix);
+                focusPoolPaint.setAlpha(lightAlpha);
+                r.set(0, 0, w, h);
+                c.drawRoundRect(r, radius, radius, focusPoolPaint);
+            }
+            if (focusRimShader != null) {
+                lightMatrix.setTranslate(focusX.x, 0f);
+                focusRimShader.setLocalMatrix(lightMatrix);
+                focusRimPaint.setAlpha(lightAlpha);
+                r.set(0, 0, w, h);
+                r.inset(focusRimHalf, focusRimHalf);
+                float rimR = Math.max(0f, radius - focusRimHalf);
+                c.drawRoundRect(r, rimR, rimR, focusRimPaint);
+            }
+        }
+        if (glow.x > LIGHT_EPS && glowShader != null) {
+            glowMatrix.setTranslate(glowX, glowY);
+            glowShader.setLocalMatrix(glowMatrix);
+            glowPaint.setAlpha(clampByte(glow.x));
+            r.set(0, 0, w, h);
+            c.drawRoundRect(r, radius, radius, glowPaint);
+        }
     }
 }

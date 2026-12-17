@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.tv.TvContract;
@@ -120,10 +121,11 @@ public final class InputActivity extends Activity {
     private LinearLayout dockRow;
 
     private Bitmap wallScreen, wallDock;
-    private Bitmap dockRefract, rightPillRefract;
     private int lastDockW, lastDockH, lastRightW, lastRightH;
+    private final int[] focusLoc = new int[2];
 
     private final Runnable hideFullName = () -> fullName.animate().alpha(0f).setDuration(250)
+            .setInterpolator(Spring.LIQUID_CLOSE)
             .withEndAction(() -> fullName.setVisibility(View.GONE)).start();
     private final Runnable noSignal = () -> onSignalState(NO_SIGNAL);
     private Runnable previewTuneTask;
@@ -361,9 +363,12 @@ public final class InputActivity extends Activity {
         topRightPill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int w = r - l, h = b - t;
             if (w > 0 && h > 0 && (w != lastRightW || h != lastRightH)) {
+                boolean resized = lastRightW > 0;
                 lastRightW = w;
                 lastRightH = h;
-                scheduleGlassBake();
+                if (resized || !(topRightPill.getBackground() instanceof FrostDrawable)) {
+                    applyPillFrost(topRightPill, null);
+                }
             }
         });
 
@@ -529,7 +534,7 @@ public final class InputActivity extends Activity {
             CardHolder holder = new CardHolder(card, dot, sub, entry);
             cards.add(holder);
 
-            card.setOnFocusChangeListener((v, f) -> onCardFocusChanged(index, f));
+            Glass.interactive(card, 1.12f, true, (v, f) -> onCardFocusChanged(index, f));
             card.setOnClickListener(v -> onCardClicked(index));
 
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cardW, cardH);
@@ -541,16 +546,31 @@ public final class InputActivity extends Activity {
 
     private void onCardFocusChanged(int index, boolean focused) {
         if (index < 0 || index >= cards.size()) return;
-        CardHolder holder = cards.get(index);
-        holder.card.animate().cancel();
-        holder.card.animate()
-                .scaleX(focused ? 1.12f : 1f)
-                .scaleY(focused ? 1.12f : 1f)
-                .translationZ(focused ? Ui.dp(14) : 0f)
-                .setDuration(280)
-                .setInterpolator(Spring.FOCUS)
-                .start();
+        final CardHolder holder = cards.get(index);
         updateCardVisual(index, holder);
+
+        if (dockGlass != null) {
+            if (focused) {
+                if (holder.card.getWidth() > 0 && holder.card.getHeight() > 0) {
+                    holder.card.getLocationOnScreen(focusLoc);
+                    float fx = focusLoc[0] + holder.card.getWidth() * 0.5f * holder.card.getScaleX();
+                    float fy = focusLoc[1] + holder.card.getHeight() * 0.5f * holder.card.getScaleY();
+                    dockGlass.setFocusLight(fx, fy);
+                } else {
+                    holder.card.post(() -> {
+                        if (!destroyed && holder.card.hasFocus() && dockGlass != null
+                                && holder.card.getWidth() > 0 && holder.card.getHeight() > 0) {
+                            holder.card.getLocationOnScreen(focusLoc);
+                            float fx = focusLoc[0] + holder.card.getWidth() * 0.5f * holder.card.getScaleX();
+                            float fy = focusLoc[1] + holder.card.getHeight() * 0.5f * holder.card.getScaleY();
+                            dockGlass.setFocusLight(fx, fy);
+                        }
+                    });
+                }
+            } else {
+                dockGlass.clearFocusLight();
+            }
+        }
 
         if (!focused) return;
 
@@ -577,6 +597,17 @@ public final class InputActivity extends Activity {
 
     private void onCardClicked(int index) {
         if (index < 0 || index >= entries.size()) return;
+        if (index < cards.size()) {
+            View card = cards.get(index).card;
+            GlassSpring.WobbleController ctrl = GlassSpring.WobbleController.get(card);
+            if (ctrl != null) ctrl.pulsePress();
+            if (dockGlass != null && card.getWidth() > 0 && card.getHeight() > 0) {
+                card.getLocationOnScreen(focusLoc);
+                float cx = focusLoc[0] + card.getWidth() * 0.5f * card.getScaleX();
+                float cy = focusLoc[1] + card.getHeight() * 0.5f * card.getScaleY();
+                dockGlass.pulsePress(cx, cy);
+            }
+        }
         if (fx != null) fx.select();
         cancelPreviewTune();
 
@@ -658,6 +689,7 @@ public final class InputActivity extends Activity {
             topChrome.setVisibility(View.GONE);
 
             if (!quickSwitcherOpen) {
+                if (dockGlass != null) dockGlass.clearFocusLight();
                 dockSection.setVisibility(View.GONE);
                 quickHint.setVisibility(View.GONE);
                 if (tvView != null) tvView.requestFocus();
@@ -688,19 +720,24 @@ public final class InputActivity extends Activity {
             dockSection.animate()
                     .alpha(1f)
                     .translationY(0f)
-                    .setDuration(240)
-                    .setInterpolator(Spring.PANEL)
+                    .setDuration(300)
+                    .setInterpolator(Spring.LIQUID_OPEN)
+                    .setUpdateListener(a -> dockSection.setAlpha(
+                            Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
                     .start();
             int idx = activeIndex >= 0 && activeIndex < cards.size() ? activeIndex : 0;
             focusedIndex = idx;
             cards.get(idx).card.requestFocus();
         } else {
+            if (dockGlass != null) dockGlass.clearFocusLight();
             dockSection.animate().cancel();
             dockSection.animate()
                     .alpha(0f)
                     .translationY(Ui.dp(20))
-                    .setDuration(180)
-                    .setInterpolator(AppTile.EASE)
+                    .setDuration(220)
+                    .setInterpolator(Spring.LIQUID_CLOSE)
+                    .setUpdateListener(a -> dockSection.setAlpha(
+                            Math.max(0f, Math.min(1f, dockSection.getAlpha()))))
                     .withEndAction(() -> {
                         if (!quickSwitcherOpen && mode == MODE_FULLSCREEN) {
                             dockSection.setVisibility(View.GONE);
@@ -773,6 +810,7 @@ public final class InputActivity extends Activity {
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (am != null) am.abandonAudioFocus(focus);
         }
+        if (dockGlass != null) dockGlass.clearFocusLight();
         tunedId = null;
         videoLive = false;
         super.onStop();
@@ -803,8 +841,6 @@ public final class InputActivity extends Activity {
         recycleBitmap(wallDock);
         wallScreen = null;
         wallDock = null;
-        dockRefract = null;
-        rightPillRefract = null;
 
         super.onDestroy();
     }
@@ -893,7 +929,10 @@ public final class InputActivity extends Activity {
             previewVeil.setVisibility(View.VISIBLE);
         }
         if (previewVeil.getAlpha() < 1f) {
-            previewVeil.animate().alpha(1f).setDuration(200).setInterpolator(AppTile.EASE).start();
+            previewVeil.animate().alpha(1f).setDuration(220).setInterpolator(Spring.LIQUID_OPEN)
+                    .setUpdateListener(a -> previewVeil.setAlpha(
+                            Math.max(0f, Math.min(1f, previewVeil.getAlpha()))))
+                    .start();
         }
     }
 
@@ -903,7 +942,9 @@ public final class InputActivity extends Activity {
         previewVeil.animate()
                 .alpha(0f)
                 .setDuration(240)
-                .setInterpolator(AppTile.EASE)
+                .setInterpolator(Spring.LIQUID_CLOSE)
+                .setUpdateListener(a -> previewVeil.setAlpha(
+                        Math.max(0f, Math.min(1f, previewVeil.getAlpha()))))
                 .withEndAction(() -> {
                     if (videoLive) previewVeil.setVisibility(View.GONE);
                 })
@@ -1021,17 +1062,24 @@ public final class InputActivity extends Activity {
 
     private void applyPillFrost(View pill, Bitmap lens) {
         if (wallScreen == null || wallScreen.isRecycled()) return;
-        if (pill.getBackground() instanceof FrostDrawable) {
-            ((FrostDrawable) pill.getBackground()).releaseRefracted();
-        }
+        Drawable oldBg = pill.getBackground();
         float r = Ui.dp(ControlBar.HEIGHT / 2f);
         int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : wallScreen;
+        GlassOptics pillOptics = GlassOptics.clearPill(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
         int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
-        FrostDrawable fd = new FrostDrawable(pill, wallScreen, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), true);
-        fd.setRefracted(lens);
+        FrostDrawable fd = new FrostDrawable(pill, snap, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), pillOptics);
+        if (lens != null) {
+            fd.setRefracted(lens);
+        } else if (snap != null) {
+            fd.bakeRefractionAsync(snap, pillOptics);
+        }
         pill.setBackground(fd);
+        if (oldBg instanceof FrostDrawable) {
+            ((FrostDrawable) oldBg).releaseRefracted();
+        }
     }
 
     private void scheduleGlassBake() {
@@ -1039,56 +1087,40 @@ public final class InputActivity extends Activity {
         final int gen = glassGen.incrementAndGet();
 
         final int dockW = dockGlass.getWidth(), dockH = dockGlass.getHeight();
+        if (dockW <= 0 || dockH <= 0) return;
         final int[] dockLoc = new int[2];
-        if (dockW > 0 && dockH > 0) restingPosition(dockGlass, dockLoc);
-
-        final int rightW = topRightPill.getWidth(), rightH = topRightPill.getHeight();
-        final int[] rightLoc = new int[2];
-        if (rightW > 0 && rightH > 0) restingPosition(topRightPill, rightLoc);
+        restingPosition(dockGlass, dockLoc);
 
         final Bitmap sharp = wallScreen;
         final Bitmap dockFrost = wallDock;
         final int cl = GlassConfig.clarity();
         final boolean disp = GlassConfig.dispersion();
+        final boolean mirror = GlassConfig.rimMirror();
         final boolean doRefract = GlassConfig.refract() && !GlassConfig.lighterMode();
         if (!doRefract) return;
 
         worker.execute(() -> {
             if (destroyed || gen != glassGen.get() || sharp.isRecycled()) return;
-            Bitmap dLens = null, rLens = null;
+            Bitmap dLens = null;
             try {
-                if (dockW > 0 && dockH > 0) {
-                    dLens = LiquidGlass.bakeSurface(sharp, dockFrost, dockLoc[0], dockLoc[1],
-                            dockW, dockH, dockGlass.radius, cl, false, disp);
-                }
-                float pillR = Ui.dp(ControlBar.HEIGHT / 2f);
-                if (rightW > 0 && rightH > 0 && mode == MODE_PREVIEW) {
-                    rLens = LiquidGlass.bakeSurface(sharp, dockFrost, rightLoc[0], rightLoc[1],
-                            rightW, rightH, pillR, cl, true, disp);
-                }
+                GlassOptics dockOptics = GlassOptics.dock(cl, disp, mirror);
+                dLens = LiquidGlass.bake(sharp, dockFrost, dockLoc[0], dockLoc[1],
+                        dockW, dockH, dockGlass.radius, dockOptics);
             } catch (RuntimeException ignored) {
                 // Defensive guard if teardown recycles bitmaps mid-bake.
                 recycleBitmap(dLens);
-                recycleBitmap(rLens);
                 return;
             }
 
             final Bitmap dFinal = dLens;
-            final Bitmap rFinal = rLens;
             ui.post(() -> {
                 if (destroyed || gen != glassGen.get() || isFinishing() || isDestroyed()) {
                     recycleBitmap(dFinal);
-                    recycleBitmap(rFinal);
                     return;
                 }
                 if (dFinal != null) {
-                    dockRefract = dFinal;
                     dockGlass.setRefracted(dFinal);
                     dockGlass.refreshGlass();
-                }
-                if (rFinal != null) {
-                    rightPillRefract = rFinal;
-                    applyPillFrost(topRightPill, rFinal);
                 }
             });
         });

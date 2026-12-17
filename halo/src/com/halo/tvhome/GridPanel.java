@@ -77,6 +77,13 @@ final class GridPanel extends ViewGroup {
         return (tiles.size() + COLS - 1) / COLS;
     }
 
+    /** Returns true if {@code v} is a tile sitting on the top dock row. */
+    boolean isDockTile(View v) {
+        if (!(v instanceof AppTile)) return false;
+        int idx = tiles.indexOf(v);
+        return idx >= 0 && idx < COLS;
+    }
+
     @Override
     protected void onMeasure(int wSpec, int hSpec) {
         int w = MeasureSpec.getSize(wSpec);

@@ -20,7 +20,7 @@ Read this file before making changes or running ADB commands.
 | `AppTile.java` | Sculpted macOS/tvOS 3D tiles (elevation, focus spring, bevel rim, specular glow) |
 | `AppRepo.java` | App discovery (`DENSITY_XXXHIGH` banners/icons, supersampled `>= 440×264`), Fire OS Appstore (`ADEHomeActivity`), launcher exclusions |
 | `Art.java` | Rounded tile sculpting (`sculpt`), `fromIcon` drop shadows, `1920×1080` `ARGB_8888` screen scaling, `dockBlur` / `glassBlur` |
-| `Scenery.java` | `1920×1080` painted landscapes (`Coast`, `Alpine`, `Dunes`), photo decoding, and `.mp4`/`.mov` video wallpaper discovery + `MediaMetadataRetriever` keyframes |
+| `Scenery.java` | `1920×1080` painted landscapes (`Tahoe Sunset`, `Aurora Veil`, `Mojave Dusk`, `Sonoma Drift`, `Sequoia Peaks`, `Lagoon`), photo decoding, and `.mp4`/`.mov` video wallpaper discovery + `MediaMetadataRetriever` keyframes |
 | `VideoBackdrop.java` | Hardware-accelerated muted looping `TextureView` + `MediaPlayer` backdrop; frees the hardware decoder immediately in `onPause()` |
 | `FrostDock.java`, `FrostDrawable.java`, `Glass.java` | Pure-Java software blur + `BitmapShader` Liquid Glass panels (SDK 28 compatible) |
 | `ControlBar.java`, `Dropdown.java`, `Sidebar.java` | Top-right tvOS capsule, Control Center panels, slide-out frosted Sidebar |

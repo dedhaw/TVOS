@@ -14,6 +14,19 @@ final class Spring implements TimeInterpolator {
     static final Spring SCROLL = new Spring(0.82f, 6f);
     /** Panels and menus popping open. */
     static final Spring PANEL = new Spring(0.78f, 7f);
+    /** Liquid Glass menu/panel opening spring. */
+    static final Spring LIQUID_OPEN = fromSpec(GlassSpring.MENU_OPEN);
+    /** Liquid Glass menu/panel closing spring. */
+    static final Spring LIQUID_CLOSE = fromSpec(GlassSpring.MENU_CLOSE);
+    /** Liquid Glass press impulse spring. */
+    static final Spring LIQUID_PRESS = fromSpec(GlassSpring.PRESS);
+
+    static Spring fromSpec(GlassSpring.Spec spec) {
+        if (spec == null) return PANEL;
+        float z = GlassSpring.clamp(spec.zeta, 0.05f, 0.98f);
+        float v = GlassSpring.clamp(spec.omega * 0.55f, 2f, 9f);
+        return new Spring(z, v);
+    }
 
     private final float zeta, omega, omegaD, v0;
 
@@ -27,7 +40,7 @@ final class Spring implements TimeInterpolator {
      */
     Spring(float damping, float velocity) {
         v0 = velocity;
-        zeta = damping;
+        zeta = Math.max(0.05f, Math.min(0.99f, damping));
         // Choose stiffness so the envelope has decayed to ~0.1% at t = 1.
         omega = 6.9f / zeta;
         omegaD = omega * (float) Math.sqrt(1 - zeta * zeta);
