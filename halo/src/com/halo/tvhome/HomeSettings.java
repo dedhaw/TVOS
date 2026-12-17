@@ -111,6 +111,7 @@ final class HomeSettings extends FrameLayout {
     private boolean inlineMode = false;
     private Runnable statusReset;
     private View focusReturn;
+    private View wallpaperPickerTarget;
     private Bitmap lastBehind;
     private boolean open;
     private ValueAnimator panelAnim;
@@ -310,6 +311,14 @@ final class HomeSettings extends FrameLayout {
             if (!open) return;
             View first = railRows.get(category);
             if (first != null) first.requestFocus();
+        });
+    }
+
+    /** Opens Look & Glass and moves focus to the shared wallpaper picker. */
+    void openWallpaperPicker(Bitmap behind) {
+        open(behind);
+        scroller.post(() -> {
+            if (open && wallpaperPickerTarget != null) wallpaperPickerTarget.requestFocus();
         });
     }
 
@@ -572,12 +581,15 @@ final class HomeSettings extends FrameLayout {
     }
 
     private void wallpaperRows() {
+        wallpaperPickerTarget = null;
         List<String> names = Scenery.all(getContext());
         String current = Scenery.resolveName(getContext(), prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         if (names.isEmpty()) {
             TextView empty = text(12, 500, 0xB3FFFFFF);
             empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
             empty.setPadding(Ui.dp(14), Ui.dp(14), Ui.dp(14), Ui.dp(14));
+            empty.setFocusable(true);
+            wallpaperPickerTarget = empty;
             paneCards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             return;
         }
@@ -594,6 +606,7 @@ final class HomeSettings extends FrameLayout {
             tile.setFocusable(true);
             tile.setClickable(true);
             tile.setBackground(Glass.settingsCard(14));
+            if (i == 0) wallpaperPickerTarget = tile;
             tile.setOnClickListener(v -> {
                 prefs.edit().putString("wallpaper", name).putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
                 host.onWallpaperSelected(name);

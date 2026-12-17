@@ -2152,6 +2152,11 @@ public class HomeActivity extends Activity
         homeSettings.open(snapshotBlurred());
     }
 
+    private void openWallpaperPicker() {
+        setMainFocus(false);
+        homeSettings.openWallpaperPicker(snapshotBlurred());
+    }
+
     // ---- Control Center ------------------------------------------------------------------
 
     @Override
@@ -2314,7 +2319,7 @@ public class HomeActivity extends Activity
     private void buildHome(Dropdown d) {
         d.header(R.drawable.ic_home, "Home Screen", null);
         d.row(R.drawable.ic_sparkles, "Home Settings…", null, then(this::openHomeSettings));
-        d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::openHomeSettings));
+        d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::openWallpaperPicker));
         d.row(R.drawable.ic_timer, "Rotate Wallpapers", rotationStatus(),
                 then(this::showRotation));
         d.row(R.drawable.ic_photo, "Art Mode", null,
