@@ -71,9 +71,24 @@ public class HomeActivity extends Activity
     private boolean barExpanded;
     private final java.util.concurrent.atomic.AtomicInteger glassGen =
             new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger wallGen =
+            new java.util.concurrent.atomic.AtomicInteger();
     private String artKey;
     private final java.util.concurrent.ExecutorService worker =
             java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final int LIVE_GLASS_W = 240, LIVE_GLASS_H = 135;
+    private static final long LIVE_GLASS_INTERVAL_MS = 160L;
+    private static final long LIVE_GLASS_KEY_PAUSE_MS = 250L;
+    private final java.util.concurrent.ExecutorService liveGlassWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "halo-live-glass");
+                t.setDaemon(true);
+                t.setPriority(Thread.MIN_PRIORITY);
+                return t;
+            });
+    private Bitmap liveFrontBuf, liveBackBuf;
+    private boolean liveGlassRunning, liveGlassInFlight;
+    private volatile int liveGlassGen;
     private TextView moveHint;
     private GridPanel grid;
     private NowPlayingCard nowPlaying;
@@ -172,6 +187,7 @@ public class HomeActivity extends Activity
         if (current == this) current = null;
         clearPendingReveal();
         glassGen.incrementAndGet();
+        stopLiveVideoGlass(false);
         ui.removeCallbacksAndMessages(null);
         pendingCrossfade = null;
         if (decorFocusListener != null) {
@@ -208,6 +224,8 @@ public class HomeActivity extends Activity
         final Bitmap ws = wallpaperSoft;
         final Bitmap wd = wallpaperDock;
         final Bitmap pc = pendingCrossfadeBmp;
+        final Bitmap lf = liveFrontBuf;
+        final Bitmap lb = liveBackBuf;
         final List<Bitmap> artBmps = new ArrayList<>();
         for (Bitmap[] pair : artCache.values()) {
             if (pair == null) continue;
@@ -218,10 +236,22 @@ public class HomeActivity extends Activity
         wallpaperSoft = null;
         wallpaperDock = null;
         pendingCrossfadeBmp = null;
+        liveFrontBuf = null;
+        liveBackBuf = null;
         glassSharp = null;
         if (cachedSnap != null && !cachedSnap.isRecycled()) cachedSnap.recycle();
         cachedSnap = null;
         FrostDrawable.clearBakedCache();
+        if (!liveGlassWorker.isShutdown()) {
+            try {
+                liveGlassWorker.execute(() -> recycleNow(lf, lb));
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                recycleNow(lf, lb);
+            }
+            liveGlassWorker.shutdown();
+        } else {
+            recycleNow(lf, lb);
+        }
         if (!worker.isShutdown()) {
             try {
                 worker.execute(() -> {
@@ -292,6 +322,7 @@ public class HomeActivity extends Activity
         awaitingReveal = false;
         clearPendingReveal();
         if (revealAnimStaged) restoreStagedReturnViews();
+        stopLiveVideoGlass(false);
         if (videoBg != null) videoBg.pause();
         if (appStore != null) appStore.stopServer();
         if (iconPicker != null) iconPicker.stopServer();
@@ -535,6 +566,10 @@ public class HomeActivity extends Activity
         bgSharp = backdrop();
         videoBg = new VideoBackdrop(this);
         videoBg.setVisibility(View.GONE);
+        videoBg.setListener(rendering -> {
+            if (rendering) startLiveVideoGlass();
+            else stopLiveVideoGlass(true);
+        });
         root.addView(videoBg, match());
         bgArt = backdrop();
         bgArt.setAlpha(0f);
@@ -675,6 +710,8 @@ public class HomeActivity extends Activity
             @Override public void onGlassChanged() {
                 rebuildGlass();
                 for (AppTile t : tiles.values()) t.refreshGlassStyle();
+                if (GlassConfig.lighterMode()) stopLiveVideoGlass(true);
+                else if (videoBg != null && videoBg.isRendering()) startLiveVideoGlass();
             }
             @Override public void onWallpaperSelected(String name) {
                 applyWallpaperAsync(name);
@@ -1104,6 +1141,7 @@ public class HomeActivity extends Activity
     }
 
     private void applyWallpaper(String name) {
+        wallGen.incrementAndGet();
         name = resolveWallpaperName(name);
         Bitmap[] set = buildWallpaper(name);
         showWallpaper(set, Scenery.videoFile(this, name), false);
@@ -1288,6 +1326,7 @@ public class HomeActivity extends Activity
     private boolean isBitmapReferenced(Bitmap b) {
         return b == null || b == wallpaper || b == wallpaperSoft || b == wallpaperDock
                 || b == pendingCrossfadeBmp || b == glassSharp
+                || b == liveFrontBuf || b == liveBackBuf
                 || drawableUsesBitmap(bgSharp, b) || drawableUsesBitmap(bgFrost, b)
                 || drawableUsesBitmap(bgArt, b);
     }
@@ -1357,13 +1396,129 @@ public class HomeActivity extends Activity
         }
     }
 
+    private void startLiveVideoGlass() {
+        if (isDestroyed() || isFinishing() || !inFront || inputsActive || artKey != null || GlassConfig.lighterMode()) {
+            return;
+        }
+        if (videoBg == null || !videoBg.isRendering()) return;
+        if (liveGlassRunning) return;
+        liveGlassRunning = true;
+        ui.removeCallbacks(liveGlassTask);
+        ui.post(liveGlassTask);
+    }
+
+    private void stopLiveVideoGlass(boolean restoreStatic) {
+        boolean wasRunning = liveGlassRunning;
+        liveGlassRunning = false;
+        liveGlassGen++;
+        ui.removeCallbacks(liveGlassTask);
+        if (wasRunning && restoreStatic && !isDestroyed() && !isFinishing()) {
+            if (grid != null && grid.dock != null && wallpaperDock != null && !wallpaperDock.isRecycled()) {
+                grid.dock.setFrost(wallpaperDock);
+            }
+            rebuildGlass();
+        }
+    }
+
+    private final Runnable liveGlassTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!liveGlassRunning || isDestroyed() || isFinishing() || !inFront || inputsActive
+                    || artKey != null || GlassConfig.lighterMode() || videoBg == null
+                    || videoBg.getVisibility() != View.VISIBLE || !videoBg.isRendering()
+                    || !videoBg.isAvailable()) {
+                liveGlassRunning = false;
+                return;
+            }
+            if (liveGlassInFlight || (android.os.SystemClock.uptimeMillis() - lastKeyAt < LIVE_GLASS_KEY_PAUSE_MS)) {
+                ui.postDelayed(this, LIVE_GLASS_INTERVAL_MS);
+                return;
+            }
+            if (liveFrontBuf == null || liveFrontBuf.isRecycled()) {
+                liveFrontBuf = Bitmap.createBitmap(LIVE_GLASS_W, LIVE_GLASS_H, Bitmap.Config.ARGB_8888);
+            }
+            if (liveBackBuf == null || liveBackBuf.isRecycled()) {
+                liveBackBuf = Bitmap.createBitmap(LIVE_GLASS_W, LIVE_GLASS_H, Bitmap.Config.ARGB_8888);
+            }
+            if (liveGlassWorker.isShutdown()) {
+                liveGlassRunning = false;
+                return;
+            }
+            try {
+                videoBg.getBitmap(liveBackBuf);
+            } catch (RuntimeException ignored) {
+                if (liveGlassRunning) ui.postDelayed(this, LIVE_GLASS_INTERVAL_MS);
+                return;
+            }
+            liveGlassInFlight = true;
+            final int gen = liveGlassGen;
+            final Bitmap work = liveBackBuf;
+            try {
+                liveGlassWorker.execute(() -> {
+                    if (gen != liveGlassGen || work.isRecycled()) {
+                        ui.post(() -> liveGlassInFlight = false);
+                        return;
+                    }
+                    Art.blurInPlace(work, 2, 2);
+                    ui.post(() -> {
+                        liveGlassInFlight = false;
+                        if (!liveGlassRunning || gen != liveGlassGen || isDestroyed() || isFinishing()
+                                || work.isRecycled()) {
+                            return;
+                        }
+                        Bitmap prevFront = liveFrontBuf;
+                        liveFrontBuf = work;
+                        liveBackBuf = prevFront;
+                        int sw = root != null ? root.getWidth() : 0;
+                        int sh = root != null ? root.getHeight() : 0;
+                        if (sw > 0 && sh > 0) {
+                            if (grid != null && grid.dock != null) {
+                                grid.dock.setLiveFrost(liveFrontBuf, sw, sh);
+                            }
+                            if (weather != null && weather.getBackground() instanceof FrostDrawable) {
+                                ((FrostDrawable) weather.getBackground()).updateLiveSnapshot(liveFrontBuf);
+                            }
+                            if (controlBar != null && controlBar.getBackground() instanceof FrostDrawable) {
+                                ((FrostDrawable) controlBar.getBackground()).updateLiveSnapshot(liveFrontBuf);
+                            }
+                            if (dropdown != null && dropdown.isOpen()) {
+                                dropdown.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (sidebar != null && sidebar.isOpen()) {
+                                sidebar.updateLiveBackdrop(liveFrontBuf);
+                            }
+                        }
+                        if (liveGlassRunning) {
+                            ui.postDelayed(liveGlassTask, LIVE_GLASS_INTERVAL_MS);
+                        }
+                    });
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                liveGlassInFlight = false;
+                liveGlassRunning = false;
+            }
+        }
+    };
+
     /** Builds off the main thread, then crossfades in. */
     private void applyWallpaperAsync(String name) {
         final String resolved = resolveWallpaperName(name);
+        final int gen = wallGen.incrementAndGet();
         runWorker(() -> {
+            if (gen != wallGen.get()) return;
             Bitmap[] set = buildWallpaper(resolved);
+            if (gen != wallGen.get()) {
+                recycleNow(set);
+                return;
+            }
             File video = Scenery.videoFile(this, resolved);
-            ui.post(() -> showWallpaper(set, video, true));
+            ui.post(() -> {
+                if (gen != wallGen.get() || isDestroyed() || isFinishing()) {
+                    recycleNow(set);
+                    return;
+                }
+                showWallpaper(set, video, true);
+            });
         });
     }
 
@@ -2147,17 +2302,18 @@ public class HomeActivity extends Activity
 
     /** A small blurred picture of the screen as it is now, for frosted panels to sit on. */
     private Bitmap snapshotBlurred() {
+        boolean liveVideo = videoBg != null && videoBg.isRendering();
         Bitmap cached = cachedSnap;
-        if (!snapDirty && cached != null && !cached.isRecycled()) {
+        if (!liveVideo && !snapDirty && cached != null && !cached.isRecycled()) {
             try {
                 return cached.copy(Bitmap.Config.ARGB_8888, false);
             } catch (RuntimeException ignored) {
             }
         }
-        // First use before the precomputed cache is ready (or when dirty): compute synchronously.
+        // First use before the precomputed cache is ready (or when dirty / live video): compute synchronously.
         Bitmap b = captureHomeSnapshot();
         if (b != null && !GlassConfig.lighterMode()) Art.vibrantBlur(b, 3, 3);
-        if (b != null && pendingCrossfade == null) {
+        if (!liveVideo && b != null && pendingCrossfade == null) {
             try {
                 Bitmap copy = b.copy(Bitmap.Config.ARGB_8888, false);
                 Bitmap old = cachedSnap;

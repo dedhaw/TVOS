@@ -128,6 +128,39 @@ final class Dropdown extends FrameLayout {
         }
     }
 
+    /** Updates live glass surfaces from a caller-owned double buffer without recycling it. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        if (isCcGrid && ccGrid != null) {
+            for (int i = 0; i < ccGrid.getChildCount(); i++) {
+                updateFrostDrawableLive(ccGrid.getChildAt(i).getBackground(), liveSnap);
+            }
+        } else {
+            Drawable bg = card.getBackground();
+            if (bg instanceof FrostDrawable) {
+                ((FrostDrawable) bg).updateLiveSnapshot(liveSnap);
+            }
+        }
+    }
+
+    private static void updateFrostDrawableLive(Drawable d, Bitmap liveSnap) {
+        if (d instanceof FrostDrawable) {
+            ((FrostDrawable) d).updateLiveSnapshot(liveSnap);
+        } else if (d instanceof android.graphics.drawable.DrawableContainer) {
+            Drawable.ConstantState cs = d.getConstantState();
+            if (cs instanceof android.graphics.drawable.DrawableContainer.DrawableContainerState) {
+                Drawable[] children = ((android.graphics.drawable.DrawableContainer.DrawableContainerState) cs).getChildren();
+                if (children != null) {
+                    for (Drawable child : children) {
+                        if (child instanceof FrostDrawable) {
+                            ((FrostDrawable) child).updateLiveSnapshot(liveSnap);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private void updatePanelColor(Bitmap snapSource, int widthDp) {
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int screenH = getResources().getDisplayMetrics().heightPixels;

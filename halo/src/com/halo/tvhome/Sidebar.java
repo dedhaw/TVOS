@@ -108,6 +108,15 @@ final class Sidebar extends FrameLayout {
         setBackdrop(snapshot);
     }
 
+    /** Updates the sidebar glass from a caller-owned live buffer without recycling it. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        Drawable bg = panel.getBackground();
+        if (bg instanceof FrostDrawable) {
+            ((FrostDrawable) bg).updateLiveSnapshot(liveSnap);
+        }
+    }
+
     /** @param behind a small, already blurred snapshot of the whole screen, or null. */
     void open(String name, CharSequence clock, List<AppEntry> apps, Bitmap behind) {
         if (panelAnim != null) {
