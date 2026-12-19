@@ -844,6 +844,19 @@ final class IconPicker extends FrameLayout {
         }
     }
 
+    /** Updates the live video frost backdrop and panel in place without taking ownership of {@code liveSnap}. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!isOpen() || liveSnap == null || liveSnap.isRecycled()) return;
+        if (backdrop != null && backdrop.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) backdrop.getBackground()).updateLiveSnapshot(liveSnap);
+            backdrop.invalidate();
+        }
+        if (panel != null && panel.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) panel.getBackground()).updateLiveSnapshot(liveSnap);
+            panel.invalidate();
+        }
+    }
+
     private void releaseBackdropGlass() {
         Drawable bg = backdrop.getBackground();
         backdrop.setBackground(null);

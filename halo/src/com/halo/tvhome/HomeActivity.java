@@ -77,8 +77,8 @@ public class HomeActivity extends Activity
     private final java.util.concurrent.ExecutorService worker =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final int LIVE_GLASS_W = 240, LIVE_GLASS_H = 135;
-    private static final long LIVE_GLASS_INTERVAL_MS = 160L;
-    private static final long LIVE_GLASS_KEY_PAUSE_MS = 250L;
+    private static final long LIVE_GLASS_INTERVAL_MS = 100L;
+    private static final long LIVE_GLASS_KEY_PAUSE_MS = 80L;
     private final java.util.concurrent.ExecutorService liveGlassWorker =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "halo-live-glass");
@@ -1385,6 +1385,9 @@ public class HomeActivity extends Activity
             if (!wasPlaying || prevVis != View.VISIBLE || !java.util.Objects.equals(prevFile, activeVideo)) {
                 markSnapDirty();
             }
+            if (videoBg.isRendering()) {
+                startLiveVideoGlass();
+            }
         } else {
             videoBg.pause();
             if (activeVideo == null || artKey != null || inputsActive) videoBg.setVisibility(View.GONE);
@@ -1477,15 +1480,35 @@ public class HomeActivity extends Activity
                             }
                             if (weather != null && weather.getBackground() instanceof FrostDrawable) {
                                 ((FrostDrawable) weather.getBackground()).updateLiveSnapshot(liveFrontBuf);
+                                weather.invalidate();
                             }
                             if (controlBar != null && controlBar.getBackground() instanceof FrostDrawable) {
                                 ((FrostDrawable) controlBar.getBackground()).updateLiveSnapshot(liveFrontBuf);
+                                controlBar.invalidate();
                             }
                             if (dropdown != null && dropdown.isOpen()) {
                                 dropdown.updateLiveBackdrop(liveFrontBuf);
                             }
                             if (sidebar != null && sidebar.isOpen()) {
                                 sidebar.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (weatherPanel != null && weatherPanel.isOpen()) {
+                                weatherPanel.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (menu != null && menu.isOpen()) {
+                                menu.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (appMenu != null && appMenu.isOpen()) {
+                                appMenu.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (homeSettings != null && homeSettings.isOpen()) {
+                                homeSettings.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
+                                wallpaperPicker.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (iconPicker != null && iconPicker.isOpen()) {
+                                iconPicker.updateLiveBackdrop(liveFrontBuf);
                             }
                         }
                         if (liveGlassRunning) {

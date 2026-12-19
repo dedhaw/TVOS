@@ -133,12 +133,15 @@ final class Dropdown extends FrameLayout {
         if (!open || liveSnap == null || liveSnap.isRecycled()) return;
         if (isCcGrid && ccGrid != null) {
             for (int i = 0; i < ccGrid.getChildCount(); i++) {
-                updateFrostDrawableLive(ccGrid.getChildAt(i).getBackground(), liveSnap);
+                View t = ccGrid.getChildAt(i);
+                updateFrostDrawableLive(t.getBackground(), liveSnap);
+                t.invalidate();
             }
         } else {
             Drawable bg = card.getBackground();
             if (bg instanceof FrostDrawable) {
                 ((FrostDrawable) bg).updateLiveSnapshot(liveSnap);
+                card.invalidate();
             }
         }
     }

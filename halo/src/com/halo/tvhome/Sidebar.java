@@ -114,6 +114,7 @@ final class Sidebar extends FrameLayout {
         Drawable bg = panel.getBackground();
         if (bg instanceof FrostDrawable) {
             ((FrostDrawable) bg).updateLiveSnapshot(liveSnap);
+            panel.invalidate();
         }
     }
 
