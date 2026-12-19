@@ -133,16 +133,10 @@ final class VolumeHud {
         if (visible) {
             handler.removeCallbacks(hide);
             handler.postDelayed(hide, HOLD_MS);
-            // Keep the glass in step with what's behind it on every press of a burst.
-            if (live != liveInput) {
-                applyGlass(live ? null : HomeActivity.overlayBackdrop(), live);
-            } else if (!live) {
-                Bitmap home = HomeActivity.overlayBackdrop();
-                if (home != null) {
-                    backdrop = home;
-                    updateLiveBackdrop(home);
-                }
-            }
+            // Only re-glass if live HDMI started/stopped mid-burst. Re-sampling a static backdrop
+            // on every press re-bakes the refraction and flashes the whole pill; live video is
+            // already kept current by HomeActivity's live glass loop (dispatchLiveBackdrop).
+            if (live != liveInput) applyGlass(live ? null : HomeActivity.overlayBackdrop(), live);
             return;
         }
         if (grabbing) return; // appears when the backdrop capture lands
