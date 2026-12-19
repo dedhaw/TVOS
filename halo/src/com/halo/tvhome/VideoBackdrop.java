@@ -1,6 +1,7 @@
 package com.halo.tvhome;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
@@ -56,6 +57,15 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
 
     boolean isRendering() {
         return rendering;
+    }
+
+    Bitmap captureCurrentFrame() {
+        if (!rendering || !isAvailable() || getWidth() <= 0 || getHeight() <= 0) return null;
+        try {
+            return getBitmap();
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            return null;
+        }
     }
 
     /** Starts or resumes playing {@code f} while Home is in front; {@code null} stops and resets. */
@@ -117,7 +127,7 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
             });
             p.setOnInfoListener((mp, what, extra) -> {
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && mp == player && wanted) {
-                    animate().alpha(1f).setDuration(FADE_IN_MS).start();
+                    animate().alpha(1f).setDuration(FADE_IN_MS).setInterpolator(AppTile.EASE).start();
                     rendering = true;
                     if (listener != null) listener.onVideoRendering(true);
                 }

@@ -56,7 +56,8 @@ final class AppRepo {
     private static final String KEY_HIDDEN_V2_MIGRATED = "hidden_v2_migrated";
     private static final Set<String> EXCLUDED = new HashSet<>(Arrays.asList(
             "com.amazon.tv.launcher",
-            "tv.dumbtv.home"));
+            "tv.dumbtv.home",
+            "com.apple.airplay.amazon.airplay"));
     private static final String APPSTORE = "com.amazon.venezia";
     private static final String KEY_STYLE_PREFIX = "icon_style_";
 

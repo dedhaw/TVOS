@@ -39,7 +39,7 @@ import java.util.Set;
 import java.util.function.IntConsumer;
 
 public class HomeActivity extends Activity
-        implements ControlBar.Host, Sidebar.Host, NowPlayingCard.Listener {
+        implements ControlBar.Host, Sidebar.Host, NowPlayingCard.Listener, SpotlightOverlay.Host {
     static boolean inFront;
     private static volatile HomeActivity current;
 
@@ -51,7 +51,7 @@ public class HomeActivity extends Activity
 
     private FrameLayout root, content, tvLayer, inputsOverlay;
     /** Sharp-ish wallpaper underneath; the frosted, dimmed copy on top fades in over the grid. */
-    private ImageView bgSharp, bgFrost;
+    private ImageView bgSharp, bgFade, bgFrost;
     private VideoBackdrop videoBg;
     private File activeVideo;
     private File syncedVideoFile;
@@ -64,8 +64,11 @@ public class HomeActivity extends Activity
     private boolean snapDirty = true;
     private boolean snapBuilding;
     private int snapVersion;
-    private Runnable pendingCrossfade;
     private Bitmap pendingCrossfadeBmp;
+    private Runnable pendingFrostFade;
+    private Bitmap pendingFrostFadeBmp;
+    private Bitmap overlayTransitionSnap;
+    private boolean suppressVideoStopRebuild;
     private int lastDockL, lastDockT, lastDockW, lastDockH;
     private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
     private boolean barExpanded;
@@ -76,6 +79,8 @@ public class HomeActivity extends Activity
     private String artKey;
     private final java.util.concurrent.ExecutorService worker =
             java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final long WALLPAPER_FADE_MS = 650L;
+    private static final long GLASS_FADE_MS = 380L;
     private static final int LIVE_GLASS_W = 240, LIVE_GLASS_H = 135;
     private static final long LIVE_GLASS_INTERVAL_MS = 100L;
     private static final long LIVE_GLASS_KEY_PAUSE_MS = 80L;
@@ -104,8 +109,11 @@ public class HomeActivity extends Activity
             ui.postDelayed(this, Weather.intervalMinutes(HomeActivity.this) * 60 * 1000L);
         }
     };
+    private static final int PANEL_WIFI = 10, PANEL_DISPLAY = 11;
+    private boolean ccSubPanel;
     private Dropdown dropdown;
     private Sidebar sidebar;
+    private SpotlightOverlay spotlight;
     private MenuOverlay menu;
     private AppMenu appMenu;
     private WeatherPanel weatherPanel;
@@ -122,6 +130,7 @@ public class HomeActivity extends Activity
     private int currentRow = -1;
     private AppTile focused, moving;
     private View sidebarReturn;
+    private View spotlightReturn;
     private boolean dirty;
     private long ownLaunchAt;
     private int revealGen;
@@ -189,7 +198,7 @@ public class HomeActivity extends Activity
         glassGen.incrementAndGet();
         stopLiveVideoGlass(false);
         ui.removeCallbacksAndMessages(null);
-        pendingCrossfade = null;
+        pendingFrostFade = null;
         if (decorFocusListener != null) {
             android.view.View decor = getWindow() != null ? getWindow().getDecorView() : null;
             if (decor != null) {
@@ -217,13 +226,28 @@ public class HomeActivity extends Activity
         }
         releaseFrostBackground(weather);
         releaseFrostBackground(controlBar);
-        if (bgSharp != null) bgSharp.setImageDrawable(null);
-        if (bgFrost != null) bgFrost.setImageDrawable(null);
-        if (bgArt != null) bgArt.setImageDrawable(null);
+        if (bgSharp != null) {
+            bgSharp.animate().cancel();
+            bgSharp.setImageDrawable(null);
+        }
+        if (bgFade != null) {
+            bgFade.animate().cancel();
+            bgFade.setImageDrawable(null);
+        }
+        if (bgFrost != null) {
+            bgFrost.animate().cancel();
+            bgFrost.setImageDrawable(null);
+        }
+        if (bgArt != null) {
+            bgArt.animate().cancel();
+            bgArt.setImageDrawable(null);
+        }
         final Bitmap w = wallpaper;
         final Bitmap ws = wallpaperSoft;
         final Bitmap wd = wallpaperDock;
         final Bitmap pc = pendingCrossfadeBmp;
+        final Bitmap pff = pendingFrostFadeBmp;
+        final Bitmap ots = overlayTransitionSnap;
         final Bitmap lf = liveFrontBuf;
         final Bitmap lb = liveBackBuf;
         final List<Bitmap> artBmps = new ArrayList<>();
@@ -236,6 +260,8 @@ public class HomeActivity extends Activity
         wallpaperSoft = null;
         wallpaperDock = null;
         pendingCrossfadeBmp = null;
+        pendingFrostFadeBmp = null;
+        overlayTransitionSnap = null;
         liveFrontBuf = null;
         liveBackBuf = null;
         glassSharp = null;
@@ -255,18 +281,18 @@ public class HomeActivity extends Activity
         if (!worker.isShutdown()) {
             try {
                 worker.execute(() -> {
-                    recycleNow(w, ws, wd, pc);
+                    recycleNow(w, ws, wd, pc, pff, ots);
                     for (Bitmap b : artBmps) recycleNow(b);
                     LiquidGlass.releaseGl();
                 });
             } catch (java.util.concurrent.RejectedExecutionException ignored) {
-                recycleNow(w, ws, wd, pc);
+                recycleNow(w, ws, wd, pc, pff, ots);
                 for (Bitmap b : artBmps) recycleNow(b);
                 LiquidGlass.releaseGl();
             }
             worker.shutdown();
         } else {
-            recycleNow(w, ws, wd, pc);
+            recycleNow(w, ws, wd, pc, pff, ots);
             for (Bitmap b : artBmps) recycleNow(b);
             LiquidGlass.releaseGl();
         }
@@ -389,6 +415,7 @@ public class HomeActivity extends Activity
         weatherPanel.hide();
         dropdown.hide();
         sidebar.close();
+        if (spotlight != null && spotlight.isOpen()) spotlight.close();
         homeSettings.close();
         if (wallpaperPicker != null) wallpaperPicker.close();
         if (appStore != null) appStore.close();
@@ -564,6 +591,9 @@ public class HomeActivity extends Activity
         root.addView(tvLayer, match());
 
         bgSharp = backdrop();
+        bgFade = backdrop();
+        bgFade.setVisibility(View.GONE);
+        bgFade.setAlpha(0f);
         videoBg = new VideoBackdrop(this);
         videoBg.setVisibility(View.GONE);
         videoBg.setListener(rendering -> {
@@ -694,6 +724,8 @@ public class HomeActivity extends Activity
         root.addView(dropdown, match());
         sidebar = new Sidebar(this, this);
         root.addView(sidebar, match());
+        spotlight = new SpotlightOverlay(this, this);
+        root.addView(spotlight, match());
         menu = new MenuOverlay(this);
         root.addView(menu, match());
         appMenu = new AppMenu(this);
@@ -857,7 +889,7 @@ public class HomeActivity extends Activity
 
     private boolean isBarAtRest() {
         if (barExpanded || dropdown.isOpen()) return false;
-        View icons = (View) controlBar.buttons[ControlBar.HOME].getParent();
+        View icons = (View) controlBar.buttons[ControlBar.CONTROLS].getParent();
         return icons != null && icons.getLayoutParams().width == 0 && icons.getWidth() == 0;
     }
 
@@ -1011,9 +1043,32 @@ public class HomeActivity extends Activity
                 if (!weatherOk && wLensFinal != null && !wLensFinal.isRecycled()) wLensFinal.recycle();
                 if (!barOk && bLensFinal != null && !bLensFinal.isRecycled()) bLensFinal.recycle();
                 if (!dockOk && refractedFinal != null && !refractedFinal.isRecycled()) refractedFinal.recycle();
-                setGlass(dock, weatherOk ? wLensFinal : null, barOk ? bLensFinal : null, pillOptics);
+                boolean lighter = GlassConfig.lighterMode();
+                int washTop = lighter ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
+                int washBottom = lighter ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+                android.graphics.drawable.Drawable wBg = weather.getBackground();
+                android.graphics.drawable.Drawable bBg = controlBar.getBackground();
+                if (!lighter && wBg instanceof FrostDrawable && bBg instanceof FrostDrawable
+                        && ((FrostDrawable) wBg).matchesWash(washTop, washBottom)
+                        && ((FrostDrawable) bBg).matchesWash(washTop, washBottom)) {
+                    glassSharp = srcFinal;
+                    grid.dock.setFrostKeepingRefracted(dock);
+                    float pillR = Ui.dp(ControlBar.HEIGHT / 2f);
+                    ((FrostDrawable) wBg).updateBackdropAndRefracted(
+                            srcFinal, weatherOk ? wLensFinal : null,
+                            weatherW, weatherH, weatherLeft, weatherTop, pillR, pillOptics, GLASS_FADE_MS);
+                    ((FrostDrawable) bBg).updateBackdropAndRefracted(
+                            srcFinal, barOk ? bLensFinal : null,
+                            barW, barH, barLeft, barTop, pillR, pillOptics, GLASS_FADE_MS);
+                    View curFocus = getCurrentFocus();
+                    if (curFocus != null) {
+                        updateGlassFocusLight(curFocus);
+                    }
+                } else {
+                    setGlass(dock, weatherOk ? wLensFinal : null, barOk ? bLensFinal : null, pillOptics);
+                }
                 grid.dock.setRefracted(dockOk ? refractedFinal : null, dockW, dockH,
-                        Ui.dp(GridPanel.DOCK_RADIUS));
+                        Ui.dp(GridPanel.DOCK_RADIUS), GLASS_FADE_MS);
                 grid.dock.refreshGlass();
                 if (inputs != null) inputs.setGlassFrost(dock, null);
                 if (prevDock != null && prevDock != dock && prevDock != srcFinal
@@ -1181,59 +1236,108 @@ public class HomeActivity extends Activity
             Guard.setCoverBackdrop(set[3]);
         }
         FrostDrawable.clearBakedCache();
-        if (pendingCrossfade != null) {
-            ui.removeCallbacks(pendingCrossfade);
-            pendingCrossfade = null;
-        }
+        if (bgFade != null) bgFade.animate().cancel();
         final Bitmap staleCrossfade = pendingCrossfadeBmp;
         pendingCrossfadeBmp = null;
+        if (pendingFrostFade != null) {
+            ui.removeCallbacks(pendingFrostFade);
+            pendingFrostFade = null;
+        }
+        final Bitmap staleFrostFade = pendingFrostFadeBmp;
+        pendingFrostFadeBmp = null;
 
-        activeVideo = video;
         final Bitmap oldWall = wallpaper;
         final Bitmap oldSoft = wallpaperSoft;
+        Bitmap fadeFrom = null;
+        boolean fromVideo = false;
+        if (crossfade && artKey == null) {
+            if (videoBg != null && videoBg.isRendering()) {
+                fadeFrom = videoBg.captureCurrentFrame();
+                fromVideo = fadeFrom != null;
+            }
+            if (fadeFrom == null && oldWall != null && oldWall != set[0] && !oldWall.isRecycled()) {
+                fadeFrom = oldWall;
+            }
+        }
+
+        activeVideo = video;
         Bitmap oldDockToRecycle = null;
         wallpaper = set[0];
         wallpaperSoft = set[1];
 
-        final boolean doCrossfade = crossfade && oldWall != null && oldWall != wallpaper
-                && !oldWall.isRecycled() && artKey == null;
-        if (doCrossfade) {
-            android.graphics.drawable.TransitionDrawable td = new android.graphics.drawable.TransitionDrawable(
-                    new android.graphics.drawable.Drawable[] {
-                            new android.graphics.drawable.BitmapDrawable(getResources(), oldWall),
-                            new android.graphics.drawable.BitmapDrawable(getResources(), wallpaper)});
-            td.setCrossFadeEnabled(true);
-            bgSharp.setImageDrawable(td);
-            td.startTransition(1600);
-            pendingCrossfadeBmp = oldWall;
-            pendingCrossfade = () -> {
-                pendingCrossfade = null;
-                final Bitmap doneBmp = pendingCrossfadeBmp;
-                pendingCrossfadeBmp = null;
-                if (isDestroyed() || isFinishing()) {
-                    if (bgSharp != null && bgSharp.getDrawable() instanceof android.graphics.drawable.TransitionDrawable) {
-                        bgSharp.setImageDrawable(null);
-                    }
-                    recycleBitmapSafe(doneBmp);
-                    return;
-                }
-                if (artKey == null || bgSharp.getDrawable() instanceof android.graphics.drawable.TransitionDrawable) {
-                    bgSharp.setImageBitmap(wallpaper);
-                }
-                recycleBitmapSafe(doneBmp);
-                markSnapDirty();
-            };
-            ui.postDelayed(pendingCrossfade, 1700);
+        bgSharp.setImageBitmap(wallpaper);
+        if (fadeFrom != null && bgFade != null) {
+            final Bitmap fadeBmp = fadeFrom;
+            pendingCrossfadeBmp = fadeBmp;
+            bgFade.setImageBitmap(fadeBmp);
+            bgFade.setAlpha(1f);
+            bgFade.setVisibility(View.VISIBLE);
+            bgFade.animate().alpha(0f).setDuration(WALLPAPER_FADE_MS).setInterpolator(AppTile.EASE)
+                    .withEndAction(() -> {
+                        if (pendingCrossfadeBmp == fadeBmp) {
+                            pendingCrossfadeBmp = null;
+                        }
+                        if (bgFade != null) {
+                            bgFade.setVisibility(View.GONE);
+                            bgFade.setImageDrawable(null);
+                        }
+                        recycleBitmapSafe(fadeBmp);
+                        if (!isDestroyed() && !isFinishing()) {
+                            markSnapDirty();
+                        }
+                    }).start();
         } else {
-            bgSharp.setImageBitmap(wallpaper);
+            if (bgFade != null) {
+                bgFade.setVisibility(View.GONE);
+                bgFade.setImageDrawable(null);
+            }
+            if (fromVideo) {
+                recycleBitmapSafe(fadeFrom);
+                fadeFrom = null;
+            }
         }
 
         if (artKey == null || !(bgArt.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)) {
-            bgFrost.setImageBitmap(wallpaperSoft);
+            if (crossfade && bgFrost.getAlpha() > 0.01f && oldSoft != null
+                    && oldSoft != wallpaperSoft && !oldSoft.isRecycled()) {
+                android.graphics.drawable.TransitionDrawable ftd =
+                        new android.graphics.drawable.TransitionDrawable(
+                                new android.graphics.drawable.Drawable[] {
+                                        new android.graphics.drawable.BitmapDrawable(getResources(), oldSoft),
+                                        new android.graphics.drawable.BitmapDrawable(getResources(), wallpaperSoft)});
+                ftd.setCrossFadeEnabled(true);
+                bgFrost.setImageDrawable(ftd);
+                ftd.startTransition(450);
+                pendingFrostFadeBmp = oldSoft;
+                pendingFrostFade = () -> {
+                    pendingFrostFade = null;
+                    final Bitmap doneSoft = pendingFrostFadeBmp;
+                    pendingFrostFadeBmp = null;
+                    if (isDestroyed() || isFinishing()) {
+                        if (bgFrost != null && bgFrost.getDrawable() instanceof android.graphics.drawable.TransitionDrawable) {
+                            bgFrost.setImageDrawable(null);
+                        }
+                        recycleBitmapSafe(doneSoft);
+                        return;
+                    }
+                    if (artKey == null || bgFrost.getDrawable() instanceof android.graphics.drawable.TransitionDrawable) {
+                        bgFrost.setImageBitmap(wallpaperSoft);
+                    }
+                    recycleBitmapSafe(doneSoft);
+                };
+                ui.postDelayed(pendingFrostFade, 500);
+            } else {
+                bgFrost.setImageBitmap(wallpaperSoft);
+            }
             oldDockToRecycle = wallpaperDock;
             wallpaperDock = set[2];
-            setGlass(wallpaperDock);
-            grid.dock.clearRefracted();
+            boolean glassInit = weather != null && weather.getBackground() instanceof FrostDrawable
+                    && controlBar != null && controlBar.getBackground() instanceof FrostDrawable;
+            if (!glassInit) {
+                setGlass(wallpaperDock);
+            } else {
+                grid.dock.setFrostKeepingRefracted(wallpaperDock);
+            }
             if (inputs != null) inputs.setGlassFrost(wallpaperDock, null);
             rebuildGlass();
         } else {
@@ -1248,35 +1352,75 @@ public class HomeActivity extends Activity
             }
         }
 
-        if (staleCrossfade != null && staleCrossfade != oldWall) {
+        if (staleCrossfade != null && staleCrossfade != fadeFrom) {
             recycleBitmapSafe(staleCrossfade);
         }
-        if (!doCrossfade && oldWall != null) {
+        if (staleFrostFade != null && staleFrostFade != oldSoft) {
+            recycleBitmapSafe(staleFrostFade);
+        }
+        if (oldWall != null && oldWall != fadeFrom) {
             recycleBitmapSafe(oldWall);
         }
-        if (oldSoft != null) {
+        if (oldSoft != null && oldSoft != pendingFrostFadeBmp) {
             recycleBitmapSafe(oldSoft);
         }
         if (oldDockToRecycle != null) {
             recycleBitmapSafe(oldDockToRecycle);
         }
-        syncVideo();
+        suppressVideoStopRebuild = true;
+        try {
+            syncVideo();
+        } finally {
+            suppressVideoStopRebuild = false;
+        }
         markSnapDirty();
         refreshOpenOverlayBackdrops();
     }
 
     private void refreshOpenOverlayBackdrops() {
+        boolean anyOpen = (wallpaperPicker != null && wallpaperPicker.isOpen())
+                || (homeSettings != null && homeSettings.isOpen())
+                || (dropdown != null && dropdown.isOpen())
+                || (sidebar != null && sidebar.isOpen())
+                || (spotlight != null && spotlight.isOpen())
+                || (weatherPanel != null && weatherPanel.isOpen())
+                || (menu != null && menu.isOpen())
+                || (appMenu != null && appMenu.isOpen())
+                || (iconPicker != null && iconPicker.isOpen());
+        if (!anyOpen) return;
+        Bitmap snap = snapshotBlurred();
+        if (snap == null) return;
+        Bitmap prevSnap = overlayTransitionSnap;
+        overlayTransitionSnap = snap;
         if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
-            wallpaperPicker.refreshBackdrop(snapshotBlurred());
+            wallpaperPicker.updateLiveBackdrop(snap);
         }
         if (homeSettings != null && homeSettings.isOpen()) {
-            homeSettings.refreshBackdrop(snapshotBlurred());
+            homeSettings.updateLiveBackdrop(snap);
         }
         if (dropdown != null && dropdown.isOpen()) {
-            dropdown.refreshBackdrop(snapshotBlurred());
+            dropdown.updateLiveBackdrop(snap);
         }
         if (sidebar != null && sidebar.isOpen()) {
-            sidebar.refreshBackdrop(snapshotBlurred());
+            sidebar.updateLiveBackdrop(snap);
+        }
+        if (spotlight != null && spotlight.isOpen()) {
+            spotlight.updateLiveBackdrop(snap);
+        }
+        if (weatherPanel != null && weatherPanel.isOpen()) {
+            weatherPanel.updateLiveBackdrop(snap);
+        }
+        if (menu != null && menu.isOpen()) {
+            menu.updateLiveBackdrop(snap);
+        }
+        if (appMenu != null && appMenu.isOpen()) {
+            appMenu.updateLiveBackdrop(snap);
+        }
+        if (iconPicker != null && iconPicker.isOpen()) {
+            iconPicker.updateLiveBackdrop(snap);
+        }
+        if (prevSnap != null && prevSnap != snap) {
+            recycleBitmapSafe(prevSnap);
         }
     }
 
@@ -1325,10 +1469,11 @@ public class HomeActivity extends Activity
 
     private boolean isBitmapReferenced(Bitmap b) {
         return b == null || b == wallpaper || b == wallpaperSoft || b == wallpaperDock
-                || b == pendingCrossfadeBmp || b == glassSharp
+                || b == pendingCrossfadeBmp || b == pendingFrostFadeBmp
+                || b == overlayTransitionSnap || b == glassSharp
                 || b == liveFrontBuf || b == liveBackBuf
-                || drawableUsesBitmap(bgSharp, b) || drawableUsesBitmap(bgFrost, b)
-                || drawableUsesBitmap(bgArt, b);
+                || drawableUsesBitmap(bgSharp, b) || drawableUsesBitmap(bgFade, b)
+                || drawableUsesBitmap(bgFrost, b) || drawableUsesBitmap(bgArt, b);
     }
 
     /** View position in screen coordinates, unaffected by temporary view translations. */
@@ -1417,9 +1562,11 @@ public class HomeActivity extends Activity
         ui.removeCallbacks(liveGlassTask);
         if (wasRunning && restoreStatic && !isDestroyed() && !isFinishing()) {
             if (grid != null && grid.dock != null && wallpaperDock != null && !wallpaperDock.isRecycled()) {
-                grid.dock.setFrost(wallpaperDock);
+                grid.dock.setFrostKeepingRefracted(wallpaperDock);
             }
-            rebuildGlass();
+            if (!suppressVideoStopRebuild) {
+                rebuildGlass();
+            }
         }
     }
 
@@ -1491,6 +1638,9 @@ public class HomeActivity extends Activity
                             }
                             if (sidebar != null && sidebar.isOpen()) {
                                 sidebar.updateLiveBackdrop(liveFrontBuf);
+                            }
+                            if (spotlight != null && spotlight.isOpen()) {
+                                spotlight.updateLiveBackdrop(liveFrontBuf);
                             }
                             if (weatherPanel != null && weatherPanel.isOpen()) {
                                 weatherPanel.updateLiveBackdrop(liveFrontBuf);
@@ -1730,6 +1880,7 @@ public class HomeActivity extends Activity
 
     private boolean anyOverlayOpen() {
         return menu.isOpen() || dropdown.isOpen() || sidebar.isOpen()
+                || (spotlight != null && spotlight.isOpen())
                 || appMenu.isOpen() || weatherPanel.isOpen() || homeSettings.isOpen()
                 || (wallpaperPicker != null && wallpaperPicker.isOpen())
                 || (appStore != null && appStore.isOpen())
@@ -1745,13 +1896,15 @@ public class HomeActivity extends Activity
         controlBar.setDescendantFocusability(mode);
     }
 
-    void openInputs() {
+    @Override
+    public void openInputs() {
         if (inputs == null) return;
         menu.hide(false);
         appMenu.hide();
         weatherPanel.hide();
         dropdown.hide();
         sidebar.close();
+        if (spotlight != null && spotlight.isOpen()) spotlight.close();
         homeSettings.close();
         if (appStore != null) appStore.close();
         if (iconPicker != null) iconPicker.close();
@@ -1764,6 +1917,14 @@ public class HomeActivity extends Activity
         inputsFullscreen = false;
         inputsLive = false;
         bgSharp.animate().cancel();
+        if (bgFade != null) {
+            bgFade.animate().cancel();
+            bgFade.setVisibility(View.GONE);
+            bgFade.setImageDrawable(null);
+        }
+        final Bitmap staleFade = pendingCrossfadeBmp;
+        pendingCrossfadeBmp = null;
+        if (staleFade != null) recycleBitmapSafe(staleFade);
         bgArt.animate().cancel();
         bgFrost.animate().cancel();
         content.animate().cancel();
@@ -1831,6 +1992,14 @@ public class HomeActivity extends Activity
             bgArt.animate().cancel();
             bgFrost.animate().cancel();
             if (live) {
+                if (bgFade != null) {
+                    bgFade.animate().cancel();
+                    bgFade.setVisibility(View.GONE);
+                    bgFade.setImageDrawable(null);
+                }
+                final Bitmap staleFade = pendingCrossfadeBmp;
+                pendingCrossfadeBmp = null;
+                if (staleFade != null) recycleBitmapSafe(staleFade);
                 bgSharp.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
                 if (artKey != null) {
                     bgArt.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
@@ -1906,12 +2075,19 @@ public class HomeActivity extends Activity
         artKey = key;
         syncVideo();
         if (art == null) {
-            if (pendingCrossfade != null) {
-                ui.removeCallbacks(pendingCrossfade);
-                pendingCrossfade = null;
+            if (bgFade != null) {
+                bgFade.animate().cancel();
+                bgFade.setVisibility(View.GONE);
+                bgFade.setImageDrawable(null);
             }
             final Bitmap staleCrossfade = pendingCrossfadeBmp;
             pendingCrossfadeBmp = null;
+            if (pendingFrostFade != null) {
+                ui.removeCallbacks(pendingFrostFade);
+                pendingFrostFade = null;
+            }
+            final Bitmap staleFrostFade = pendingFrostFadeBmp;
+            pendingFrostFadeBmp = null;
             bgSharp.setImageBitmap(wallpaper);
             if (staleCrossfade != null) recycleBitmapSafe(staleCrossfade);
             bgSharp.setVisibility(View.VISIBLE);
@@ -1920,6 +2096,7 @@ public class HomeActivity extends Activity
                 if (artKey == null) bgArt.setImageDrawable(null);
             }).start();
             bgFrost.setImageBitmap(wallpaperSoft);
+            if (staleFrostFade != null) recycleBitmapSafe(staleFrostFade);
             rebuildGlass();
             return;
         }
@@ -1962,6 +2139,13 @@ public class HomeActivity extends Activity
                     }
                     artCache.put(key, set);
                     bgFrost.setImageBitmap(soft);
+                    if (pendingFrostFade != null) {
+                        ui.removeCallbacks(pendingFrostFade);
+                        pendingFrostFade = null;
+                    }
+                    final Bitmap staleFrost = pendingFrostFadeBmp;
+                    pendingFrostFadeBmp = null;
+                    if (staleFrost != null) recycleBitmapSafe(staleFrost);
                     rebuildGlass();
                 });
             } finally {
@@ -1995,6 +2179,13 @@ public class HomeActivity extends Activity
         bgArt.setImageBitmap(set[0]);
         if (set[1] != null) {
             bgFrost.setImageBitmap(set[1]);
+            if (pendingFrostFade != null) {
+                ui.removeCallbacks(pendingFrostFade);
+                pendingFrostFade = null;
+            }
+            final Bitmap staleFrost = pendingFrostFadeBmp;
+            pendingFrostFadeBmp = null;
+            if (staleFrost != null) recycleBitmapSafe(staleFrost);
             rebuildGlass();
         }
         if (inputsActive && inputsLive) {
@@ -2095,14 +2286,38 @@ public class HomeActivity extends Activity
             // OK/ENTER/input keys: let the view hierarchy handle them (row onClick, EditText).
             return super.dispatchKeyEvent(e);
         }
+        if (spotlight != null && spotlight.isOpen()) {
+            if (spotlight.handleKeyEvent(e)) return true;
+            int dir = direction(e.getKeyCode());
+            if (dir != 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    View cur = getCurrentFocus();
+                    if (cur != null && isInside(cur, spotlight)) {
+                        View next = cur.focusSearch(dir);
+                        if (next != null && isInside(next, spotlight)) next.requestFocus();
+                    } else {
+                        spotlight.focusDefault();
+                    }
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
         if (inputs != null && inputs.isActive()) {
             if (inputs.dispatchKeyEvent(e)) return true;
             return super.dispatchKeyEvent(e);
         }
-        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && fx != null) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
             int code = e.getKeyCode();
-            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) fx.select();
-            else if (code == KeyEvent.KEYCODE_BACK) fx.back();
+            if (code == KeyEvent.KEYCODE_VOICE_ASSIST || code == KeyEvent.KEYCODE_ASSIST
+                    || code == KeyEvent.KEYCODE_SEARCH) {
+                openSpotlight(true);
+                return true;
+            }
+            if (fx != null) {
+                if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) fx.select();
+                else if (code == KeyEvent.KEYCODE_BACK) fx.back();
+            }
         }
         if (e.getAction() == KeyEvent.ACTION_DOWN && nowPlaying.poke()) return true;
         if (moving != null) {
@@ -2132,8 +2347,8 @@ public class HomeActivity extends Activity
                     && (cur == weather || isInside(cur, controlBar))) {
                 List<View> bar = new ArrayList<>();
                 if (weather.getVisibility() == View.VISIBLE) bar.add(weather);
-                for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES, ControlBar.INPUTS,
-                        ControlBar.HOME, ControlBar.CONTROLS, ControlBar.PROFILE}) {
+                for (int b : new int[] {ControlBar.AUDIO, ControlBar.HEADPHONES,
+                        ControlBar.CONTROLS, ControlBar.PROFILE}) {
                     View v = controlBar.buttons[b];
                     if (v != null && v.getVisibility() == View.VISIBLE) bar.add(v);
                 }
@@ -2201,6 +2416,10 @@ public class HomeActivity extends Activity
                         return true;
                     }
                     if (dropdown.isOpen()) {
+                        if ((dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT)
+                                && "brightness_slider".equals(cur.getTag())) {
+                            return super.dispatchKeyEvent(e);
+                        }
                         if (dir == View.FOCUS_UP) dropdown.hide();
                         return true;
                     }
@@ -2243,10 +2462,22 @@ public class HomeActivity extends Activity
         else if (appStore != null && appStore.isOpen()) appStore.close();
         else if (homeSettings.isOpen()) homeSettings.close();
         else if (inputs != null && inputs.isActive()) inputs.exitAnimated();
+        else if (spotlight != null && spotlight.isOpen()) {
+            spotlight.close();
+            return;
+        }
         else if (weatherPanel.isOpen()) weatherPanel.hide();
         else if (appMenu.isOpen()) appMenu.hide();
         else if (menu.isOpen()) menu.hide(true);
-        else if (dropdown.isOpen()) dropdown.hide();
+        else if (dropdown.isOpen()) {
+            if (ccSubPanel) {
+                ccSubPanel = false;
+                dropdown.hide();
+                ui.post(() -> openPanel(ControlBar.CONTROLS, controlBar.buttons[ControlBar.CONTROLS]));
+            } else {
+                dropdown.hide();
+            }
+        }
         else if (sidebar.isOpen()) sidebar.close();
         else if (currentRow > 0 || !(getCurrentFocus() instanceof AppTile)) focusFirst();
         // Never leave the home screen.
@@ -2257,7 +2488,7 @@ public class HomeActivity extends Activity
     private void openSidebar(View from) {
         sidebarReturn = from;
         setMainFocus(false);
-        sidebar.open(profileName(), clockText(), apps, snapshotBlurred());
+        sidebar.open(profileName(), clockText(), snapshotBlurred());
     }
 
     private void markSnapDirty() {
@@ -2336,7 +2567,7 @@ public class HomeActivity extends Activity
         // First use before the precomputed cache is ready (or when dirty / live video): compute synchronously.
         Bitmap b = captureHomeSnapshot();
         if (b != null && !GlassConfig.lighterMode()) Art.vibrantBlur(b, 3, 3);
-        if (!liveVideo && b != null && pendingCrossfade == null) {
+        if (!liveVideo && b != null && pendingCrossfadeBmp == null && pendingFrostFade == null) {
             try {
                 Bitmap copy = b.copy(Bitmap.Config.ARGB_8888, false);
                 Bitmap old = cachedSnap;
@@ -2378,13 +2609,7 @@ public class HomeActivity extends Activity
                 c.scale(w / (float) rw, h / (float) rh);
             } else {
                 c.scale(w / (float) rw, h / (float) rh);
-                if (pendingCrossfade != null && artKey == null
-                        && wallpaper != null && !wallpaper.isRecycled()) {
-                    android.graphics.Paint wp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
-                    c.drawBitmap(wallpaper, null, new android.graphics.Rect(0, 0, rw, rh), wp);
-                } else {
-                    drawLayer(c, bgSharp);
-                }
+                drawLayer(c, bgSharp);
             }
             drawLayer(c, bgArt);
             drawLayer(c, bgFrost);
@@ -2416,9 +2641,65 @@ public class HomeActivity extends Activity
         if (sidebarReturn != null && sidebarReturn.isShown()) sidebarReturn.requestFocus(); else focusFirst();
     }
 
-    @Override
     public void showHomeScreenSettings() {
         openHomeSettings();
+    }
+
+    @Override
+    public void openSpotlight(boolean voiceMode) {
+        if (moving != null) endMove();
+        if (menu != null && menu.isOpen()) menu.hide(false);
+        if (appMenu != null && appMenu.isOpen()) appMenu.hide();
+        if (weatherPanel != null && weatherPanel.isOpen()) weatherPanel.hide();
+        if (dropdown != null && dropdown.isOpen()) {
+            ccSubPanel = false;
+            dropdown.hide();
+        }
+        if (sidebar != null && sidebar.isOpen()) sidebar.close();
+        spotlightReturn = getCurrentFocus();
+        setMainFocus(false);
+        spotlight.open(voiceMode, snapshotBlurred());
+    }
+
+    @Override
+    public void onSpotlightClosed() {
+        if (snapDirty) scheduleSnapRefresh();
+        if (anyOverlayOpen()) return;
+        setMainFocus(true);
+        if (spotlightReturn != null && spotlightReturn.isShown()) spotlightReturn.requestFocus();
+        else focusFirst();
+    }
+
+    @Override
+    public List<AppEntry> allApps() {
+        return repo != null ? repo.loadAll() : apps;
+    }
+
+    @Override
+    public void openWifiMenu() {
+        openSubPanel(PANEL_WIFI);
+    }
+
+    @Override
+    public void openDisplayMenu() {
+        openSubPanel(PANEL_DISPLAY);
+    }
+
+    @Override
+    public void openRotation() {
+        showRotation();
+    }
+
+    @Override
+    public void openHiddenApps() {
+        showHidden();
+    }
+
+    @Override
+    public void resetLayout() {
+        repo.reset();
+        focused = null;
+        reload();
     }
 
     @Override
@@ -2446,12 +2727,14 @@ public class HomeActivity extends Activity
         iconPicker.open(e, snapshotBlurred());
     }
 
-    private void openHomeSettings() {
+    @Override
+    public void openHomeSettings() {
         setMainFocus(false);
         homeSettings.open(snapshotBlurred());
     }
 
-    private void openWallpaperPicker() {
+    @Override
+    public void openWallpaperPicker() {
         setMainFocus(false);
         wallpaperPicker.open(snapshotBlurred());
     }
@@ -2466,24 +2749,35 @@ public class HomeActivity extends Activity
                 && (anchor == null || isInside(anchor, controlBar))) {
             ((FrostDrawable) controlBar.getBackground()).triggerGlow(0.5f, 0.5f);
         }
-        if (which == ControlBar.INPUTS) {
-            openInputs();
-            return;
-        }
+        ccSubPanel = (which == PANEL_WIFI || which == PANEL_DISPLAY);
         Dropdown d = dropdown.begin(snapshotBlurred(), Dropdown.CC_WIDTH);
         switch (which) {
-            case ControlBar.HOME: buildHome(d); break;
             case ControlBar.AUDIO: buildAudio(d); break;
             case ControlBar.HEADPHONES: buildHeadphones(d); break;
             case ControlBar.CONTROLS: buildControls(d); break;
+            case PANEL_WIFI: ControlPanels.buildWifi(this, d, () -> openSubPanel(PANEL_WIFI), then(() -> Actions.wifi(this))); break;
+            case PANEL_DISPLAY: ControlPanels.buildDisplay(this, d, fx, then(() -> Actions.display(this))); break;
             default: buildProfile(d);
         }
         setMainFocus(false);
         d.show(() -> {
+            ccSubPanel = false;
             if (snapDirty) scheduleSnapRefresh();
             setMainFocus(true);
-            if (!menu.isOpen()) anchor.requestFocus();
+            if (!menu.isOpen()) {
+                if (anchor != null && anchor.isShown()) anchor.requestFocus();
+                else if (!anyOverlayOpen()) focusFirst();
+            }
         });
+    }
+
+    private void openSubPanel(int which) {
+        if (dropdown.isOpen()) {
+            dropdown.hide();
+            ui.post(() -> openPanel(which, controlBar.buttons[ControlBar.CONTROLS]));
+        } else {
+            openPanel(which, controlBar.buttons[ControlBar.CONTROLS]);
+        }
     }
 
     /** Closes the panel, then runs the action (used for anything that leaves the panel). */
@@ -2494,14 +2788,14 @@ public class HomeActivity extends Activity
         };
     }
 
-    /** tvOS 26 Control Center: Power Off, Wi-Fi, Do Not Disturb, Accessories, Sleep Timer, shortcuts. */
+    /** tvOS 26 Control Center: Power Off, Wi-Fi, Do Not Disturb, AirPlay, Sleep Timer, shortcuts. */
     private void buildControls(Dropdown d) {
         d.ccGrid();
         d.ccLarge(0, 0, R.drawable.ic_power, "Power Off", then(() -> Actions.sleep(this)));
         String net = networkName();
         d.ccWide(0, 2, "Ethernet".equals(net) ? R.drawable.ic_ethernet : R.drawable.ic_wifi, 0xFF0A84FF,
                 "Ethernet".equals(net) ? "Ethernet" : "Wi-Fi", "Ethernet".equals(net) ? "Connected" : net,
-                then(() -> Actions.wifi(this)));
+                () -> openSubPanel(PANEL_WIFI));
         d.ccWide(1, 2, R.drawable.ic_dnd, MediaListener.dndOn(this) ? 0xFF8E7CFF : 0xFFFFFFFF,
                 "Do Not Disturb", null, then(() -> {
                     boolean on = !MediaListener.dndOn(this);
@@ -2511,18 +2805,17 @@ public class HomeActivity extends Activity
                         Toast.makeText(this, "Do Not Disturb isn't available", Toast.LENGTH_SHORT).show();
                     }
                 }));
-        d.ccWide(2, 0, R.drawable.ic_airplay, 0xFFFFFFFF, "Audio", null,
-                () -> { dropdown.hide(); ui.post(() -> openPanel(ControlBar.AUDIO, controlBar.buttons[ControlBar.CONTROLS])); });
+        d.ccWide(2, 0, R.drawable.ic_airplay, 0xFFFFFFFF, "AirPlay", null, then(() -> Actions.airplay(this)));
         final TextView[] timer = new TextView[1];
         timer[0] = d.ccWide(2, 2, R.drawable.ic_timer, SleepTimer.remaining(this) > 0 ? 0xFFFF9F0A : 0xFFFFFFFF,
                 "Sleep Timer", SleepTimer.remaining(this) > 0 ? SleepTimer.label(this) : null, () -> {
             SleepTimer.cycle(this);
             Toast.makeText(this, "Sleep Timer: " + SleepTimer.label(this), Toast.LENGTH_SHORT).show();
         });
-        d.ccSmall(3, 0, R.drawable.ic_photo, then(() -> Actions.start(this, new Intent(this, ArtModeActivity.class))));
-        d.ccSmall(3, 1, R.drawable.ic_access, then(() -> Actions.accessibility(this)));
-        d.ccSmall(3, 2, R.drawable.ic_gear, then(() -> Actions.settings(this)));
-        d.ccSmall(3, 3, R.drawable.ic_search, then(() -> Actions.search(this)));
+        d.ccSmall(3, 0, R.drawable.ic_photo, "Art Mode", then(() -> Actions.start(this, new Intent(this, ArtModeActivity.class))));
+        d.ccSmall(3, 1, R.drawable.ic_brightness, "Display", () -> openSubPanel(PANEL_DISPLAY));
+        d.ccSmall(3, 2, R.drawable.ic_tv, "TV Inputs", then(this::openInputs));
+        d.ccSmall(3, 3, R.drawable.ic_gear, "Settings", then(() -> Actions.settings(this)));
     }
 
     private String networkName() {
@@ -2609,23 +2902,6 @@ public class HomeActivity extends Activity
     private void refreshCapsule() {
         controlBar.setContext(nowPlaying.hasSession(), headphoneName() != null);
         linkWeather();
-    }
-
-    /** Home: the home screen itself — wallpaper, Art Mode, hidden apps, layout. */
-    private void buildHome(Dropdown d) {
-        d.header(R.drawable.ic_home, "Home Screen", null);
-        d.row(R.drawable.ic_sparkles, "Home Settings…", null, then(this::openHomeSettings));
-        d.row(R.drawable.ic_photo, "Wallpaper", prettyWallpaper(), then(this::openWallpaperPicker));
-        d.row(R.drawable.ic_timer, "Rotate Wallpapers", rotationStatus(),
-                then(this::showRotation));
-        d.row(R.drawable.ic_photo, "Art Mode", null,
-                then(() -> Actions.start(this, new Intent(this, ArtModeActivity.class))));
-        d.row(R.drawable.ic_grid, "Hidden Apps", hiddenEntries(repo.hidden()).size() + " hidden", then(this::showHidden));
-        d.row(R.drawable.ic_home, "Reset Layout", null, then(() -> {
-            repo.reset();
-            focused = null;
-            reload();
-        }));
     }
 
     /** Your account. */
