@@ -7,7 +7,7 @@ GUARD := $(PKG)/$(PKG).Guard
 OUT ?= /tmp/tvos-screen.png
 
 .DEFAULT_GOAL := help
-.PHONY: help build connect deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers screenshot logs clean
+.PHONY: help build connect tv-check tv-claim tv-release tv-status deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers screenshot logs clean
 
 help:
 	@echo "Halo Home (TVOS) targets:"
@@ -26,10 +26,30 @@ help:
 	@echo "  make logs                  Stream HaloHome and crash logs"
 	@echo "  make clean                 Remove halo/build"
 	@echo ""
+	@echo "TV sharing (agents MUST use these; see AGENTS.md):"
+	@echo "  make tv-status             Who holds the TV (from SageOx murmurs)"
+	@echo "  make tv-claim NOTE=\"...\"   Murmur that you are using the TV"
+	@echo "  make tv-release [NOTE=...] Murmur that you are done with the TV"
+	@echo "  Every target that writes to the TV refuses to run while another agent holds it"
+	@echo "  (and claims it for you if it is free). TV_FORCE=1 only when the user says take over."
+	@echo ""
 	@echo "Optional .tv.env (git-ignored): TV_IP=<ip>  ADB_SERIAL=<serial>"
 
 build:
 	./halo/build.sh
+
+# TV claims ride on SageOx murmurs (topic "tv"), so parallel agents never drive the TV at once.
+tv-check:
+	@MAKE_TARGET="$(MAKECMDGOALS)" TV_NOTE="$(NOTE)" ./tv-lock.sh check
+
+tv-claim:
+	@./tv-lock.sh claim "$(NOTE)"
+
+tv-release:
+	@./tv-lock.sh release "$(NOTE)"
+
+tv-status:
+	@./tv-lock.sh status
 
 connect:
 	@if [ -n "$(TV_IP)" ]; then $(ADB_BIN) connect $(TV_IP):5555; fi
@@ -41,7 +61,7 @@ connect:
 	@echo "connected: $$($(ADB) get-serialno 2>/dev/null || echo device)"
 
 # build is phony, and build.sh clears build/ before compiling, so deploy always installs a fresh APK.
-deploy: build connect
+deploy: tv-check build connect
 	$(ADB) install -r halo/build/HaloHome.apk
 	$(ADB) shell "mkdir -p /sdcard/Android/data/$(PKG)/files/fonts"
 	$(ADB) push halo/fonts/InterVariable.ttf /sdcard/Android/data/$(PKG)/files/fonts/
@@ -79,30 +99,30 @@ deploy: build connect
 	echo "verified: Halo home button is bound"
 	$(ADB) shell am start -n $(PKG)/.HomeActivity
 
-debloat: connect
+debloat: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./debloat.sh
 
-restore: connect
+restore: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./restore.sh
 
-font: connect
+font: tv-check connect
 	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./install-font.sh
 
-wallpaper: connect
+wallpaper: tv-check connect
 	@test -n "$(FILE)" || { echo "usage: make wallpaper FILE=<path>" >&2; exit 1; }
 	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./set-wallpaper.sh "$(FILE)"
 
-video-wallpaper: connect
+video-wallpaper: tv-check connect
 	@test -n "$(FILE)" || { echo "usage: make video-wallpaper FILE=<path> [NAME=<name>]" >&2; exit 1; }
 	$(if $(ADB_SERIAL),ANDROID_SERIAL="$(ADB_SERIAL)" )./set-video-wallpaper.sh "$(FILE)" $(if $(NAME),"$(NAME)")
 
-apple-wallpapers: connect
+apple-wallpapers: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./install-apple-wallpapers.sh
 
-more-wallpapers: connect
+more-wallpapers: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./install-more-wallpapers.sh
 
-fit-wallpapers: connect
+fit-wallpapers: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./fit-wallpapers.sh $(if $(SIZE),--size "$(SIZE)") $(if $(DRY_RUN),--dry-run)
 
 screenshot: connect

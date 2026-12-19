@@ -50,6 +50,11 @@ Read this file before making changes or running ADB commands.
    - Keep `com.amazon.vizzini` untouched (required for Fire TV remote pairing).
 6. **PRs target `dedhaw/TVOS:main`, not upstream `areenyapa1/TVOS`.** Always verify `gh repo set-default dedhaw/TVOS` or pass `--repo dedhaw/TVOS`.
 7. **Isolate stdin in host-side ADB / ffmpeg shell loops.** Never pipe directly into `while IFS= read -r ...` when running `adb` or `ffmpeg` inside the loop (they consume stdin and truncate later filenames). Read from FD 3 (`while IFS= read -r rel <&3; do ... done 3< <(...)`), use `adb shell -n`, strip `\r` (`tr -d '\r'`), pass `-nostdin` to `ffmpeg`, and redirect `</dev/null`.
+8. **Claim the TV before touching it, release it when done — via SageOx murmurs.** There is one television and parallel agents clobber each other's installs and tests.
+   - **Before any ADB command that touches the TV** (deploy, install, keyevents, sleep/wake, wallpaper/font pushes, `logcat -c`, even screenshots during a test), run `make tv-status`. If another agent holds it, wait for its `TV RELEASED` murmur or ask the user — never deploy over it. `TV_FORCE=1` only when the user explicitly says to take over.
+   - **Claim:** `make tv-claim NOTE="what you are testing"` (publishes a critical `tv` murmur: `TV CLAIMED by <agent>`). Every Makefile target that writes to the TV runs `tv-check` and refuses while another agent holds it; if the TV is free it auto-claims for you.
+   - **Release:** `make tv-release NOTE="what is on the TV now"` as soon as you are done — including when you stop early, hit an error, or hand back to the user. Leave the TV on a known-good build (normally `main`) before releasing.
+   - Claims expire after 30 minutes (`TV_CLAIM_TTL_MIN`); re-run `make tv-claim` to extend a long session. Raw `adb` calls bypass the Makefile check, so claim first anyway.
 
 ## Build & deploy workflow
 
@@ -72,6 +77,9 @@ make video-wallpaper FILE=~/Movies/aerial.mov   # Transcode to 1080p H.264, push
 make fit-wallpapers                             # Crop letterbox bars & cover-scale TV wallpapers to TV size
 make font                                       # Push halo/fonts/InterVariable.ttf
 make screenshot OUT=/tmp/tvos-screen.png        # Capture clean PNG screenshot from the TV
+make tv-status                                  # Who holds the TV (SageOx `tv` murmurs)
+make tv-claim NOTE="testing X"                  # Announce you are using the TV
+make tv-release NOTE="main deployed"            # Announce you are done with the TV
 make logs                                       # Stream AndroidRuntime / HaloHome logs
 make clean                                      # Remove halo/build
 ```
@@ -79,7 +87,7 @@ make clean                                      # Remove halo/build
 ## Verification checklist before merging a PR
 
 1. `make build` succeeds cleanly against `android-28/android.jar`.
-2. `bash -n fit-wallpapers.sh halo/build.sh set-video-wallpaper.sh set-wallpaper.sh set-icon.sh set-avatar.sh install-font.sh` exits `0`.
+2. `bash -n fit-wallpapers.sh halo/build.sh set-video-wallpaper.sh set-wallpaper.sh set-icon.sh set-avatar.sh install-font.sh tv-lock.sh` exits `0`.
 3. `git diff` / `git status` contains zero IP addresses, MACs, serials, keystores, or media assets.
 4. After `make deploy`:
    - `dumpsys accessibility` confirms `Halo home button` is bound.
@@ -103,6 +111,7 @@ Default to **fleets of smaller, cheaper agents running in parallel** (`run_workf
    - Main agent fixes any review findings and rebuilds before touching the TV.
 4. **Wave 3 — Live TV deployment (strictly serialized):**
    - Live ADB steps (`make deploy`, `make screenshot`, `logcat` checks, wallpaper pushes) MUST run sequentially against the single television — never parallelize ADB writes or reboots.
+   - Bracket the whole wave with `make tv-claim NOTE=...` and `make tv-release NOTE=...` (hard rule 8) so other sessions know the TV is busy.
 
 <!-- ox:murmur -->
 ## Share What You're Working On
