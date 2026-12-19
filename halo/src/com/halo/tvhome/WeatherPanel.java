@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
@@ -26,6 +27,8 @@ import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -39,6 +42,15 @@ final class WeatherPanel extends FrameLayout {
     private Runnable onClose;
     private ValueAnimator panelAnim;
     private boolean open;
+    private boolean darkText;
+    private final int[] lumaLoc = new int[2];
+    private final List<TextView> adaptivePrimary = new ArrayList<>();
+    private final List<TextView> adaptiveSecondary = new ArrayList<>();
+    private final List<Integer> adaptiveSecondaryLight = new ArrayList<>();
+    private final List<TextView> adaptivePrecip = new ArrayList<>();
+    private final List<ImageView> adaptiveIcons = new ArrayList<>();
+    private final List<View> adaptiveDividers = new ArrayList<>();
+    private final List<Range> adaptiveRangeBars = new ArrayList<>();
 
     WeatherPanel(Context c) {
         super(c);
@@ -75,9 +87,69 @@ final class WeatherPanel extends FrameLayout {
     /** Updates live glass surface from a caller-owned double buffer without recycling it. */
     void updateLiveBackdrop(Bitmap liveSnap) {
         if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        updateDarkText(liveSnap);
         if (card != null && card.getBackground() instanceof FrostDrawable) {
             ((FrostDrawable) card.getBackground()).updateLiveSnapshot(liveSnap);
             card.invalidate();
+        }
+    }
+
+    private void clearAdaptiveViews() {
+        adaptivePrimary.clear();
+        adaptiveSecondary.clear();
+        adaptiveSecondaryLight.clear();
+        adaptivePrecip.clear();
+        adaptiveIcons.clear();
+        adaptiveDividers.clear();
+        adaptiveRangeBars.clear();
+    }
+
+    private void updateDarkText(Bitmap snap) {
+        int l, t, w, h;
+        if (card != null && card.getWidth() > 0 && card.getHeight() > 0 && card.isShown()) {
+            card.getLocationOnScreen(lumaLoc);
+            l = lumaLoc[0];
+            t = lumaLoc[1];
+            w = card.getWidth();
+            h = card.getHeight();
+        } else {
+            l = Ui.dp(28);
+            t = Ui.dp(28 + ControlBar.HEIGHT + 10);
+            w = Ui.dp(WIDTH);
+            h = Ui.dp(340);
+        }
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        boolean next = !GlassConfig.lighterMode() && snap != null && !snap.isRecycled()
+                && Glass.isLightBackdrop(Glass.regionLuma(snap, l, t, w, h, sw, sh), darkText);
+        if (next != darkText) {
+            darkText = next;
+            applyAdaptiveColors();
+        }
+    }
+
+    private void applyAdaptiveColors() {
+        int primaryColor = darkText ? 0xE6141418 : 0xFFFFFFFF;
+        for (int i = 0, n = adaptivePrimary.size(); i < n; i++) {
+            adaptivePrimary.get(i).setTextColor(primaryColor);
+        }
+        for (int i = 0, n = adaptiveSecondary.size(); i < n; i++) {
+            adaptiveSecondary.get(i).setTextColor(darkText ? 0x99141418 : adaptiveSecondaryLight.get(i));
+        }
+        int precipColor = darkText ? 0xFF007AFF : 0xFF5AC8FA;
+        for (int i = 0, n = adaptivePrecip.size(); i < n; i++) {
+            adaptivePrecip.get(i).setTextColor(precipColor);
+        }
+        ColorStateList iconTint = ColorStateList.valueOf(darkText ? 0xE6141418 : 0xFFFFFFFF);
+        for (int i = 0, n = adaptiveIcons.size(); i < n; i++) {
+            adaptiveIcons.get(i).setImageTintList(iconTint);
+        }
+        int dividerColor = darkText ? 0x26141418 : 0x26FFFFFF;
+        for (int i = 0, n = adaptiveDividers.size(); i < n; i++) {
+            adaptiveDividers.get(i).setBackgroundColor(dividerColor);
+        }
+        for (int i = 0, n = adaptiveRangeBars.size(); i < n; i++) {
+            adaptiveRangeBars.get(i).setDarkTrack(darkText);
         }
     }
 
@@ -89,6 +161,8 @@ final class WeatherPanel extends FrameLayout {
         releaseCardFrost();
         this.onClose = onClose;
         this.open = true;
+        this.darkText = false;
+        clearAdaptiveViews();
         card.removeAllViews();
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
@@ -98,14 +172,17 @@ final class WeatherPanel extends FrameLayout {
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), cardOptics);
         if (snap != null) fd.bakeRefractionAsync(snap, cardOptics);
         card.setBackground(fd);
+        updateDarkText(behind);
         try {
             build(f, city);
         } catch (Exception e) {
+            clearAdaptiveViews();
             card.removeAllViews();
-            TextView t = text(11, 560, 0xCCFFFFFF);
+            TextView t = secondaryText(11, 560, 0xCCFFFFFF);
             t.setText("Weather isn't available right now");
             card.addView(t);
         }
+        applyAdaptiveColors();
         setVisibility(VISIBLE);
         setPivotX(Ui.dp(28 + 24));
         setPivotY(Ui.dp(28 + ControlBar.HEIGHT + 10));
@@ -186,6 +263,8 @@ final class WeatherPanel extends FrameLayout {
         setAlpha(1f);
         setScaleX(1f);
         setScaleY(1f);
+        darkText = false;
+        clearAdaptiveViews();
         card.removeAllViews();
         releaseCardFrost();
     }
@@ -204,6 +283,8 @@ final class WeatherPanel extends FrameLayout {
             panelAnim.cancel();
             panelAnim = null;
         }
+        darkText = false;
+        clearAdaptiveViews();
         releaseCardFrost();
         super.onDetachedFromWindow();
     }
@@ -221,13 +302,13 @@ final class WeatherPanel extends FrameLayout {
         head.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout left = new LinearLayout(c);
         left.setOrientation(LinearLayout.VERTICAL);
-        TextView place = text(12, 640, 0xFFFFFFFF);
+        TextView place = primaryText(12, 640);
         place.setText(city);
         left.addView(place);
-        TextView cond = text(10.5f, 560, 0xE6FFFFFF);
+        TextView cond = secondaryText(10.5f, 560, 0xE6FFFFFF);
         cond.setText(Weather.conditionFor(code, day));
         left.addView(cond, lp(0, 4));
-        TextView hl = text(10, 520, 0xA6FFFFFF);
+        TextView hl = secondaryText(10, 520, 0xA6FFFFFF);
         hl.setText("H:" + Weather.formatTemp(c, daily.getJSONArray("temperature_2m_max").getDouble(0)) + "  L:"
                 + Weather.formatTemp(c, daily.getJSONArray("temperature_2m_min").getDouble(0)));
         left.addView(hl, lp(0, 3));
@@ -236,7 +317,7 @@ final class WeatherPanel extends FrameLayout {
         LinearLayout.LayoutParams il0 = new LinearLayout.LayoutParams(Ui.dp(22), Ui.dp(22));
         il0.rightMargin = Ui.dp(6);
         head.addView(big, il0);
-        TextView temp = text(28, 340, 0xFFFFFFFF);
+        TextView temp = primaryText(28, 340);
         temp.setText(Weather.formatTemp(c, cur.getDouble("temperature_2m")));
         head.addView(temp);
         card.addView(head);
@@ -253,7 +334,7 @@ final class WeatherPanel extends FrameLayout {
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView h = text(9.5f, 600, 0xCCFFFFFF);
+            TextView h = secondaryText(9.5f, 600, 0xCCFFFFFF);
             h.setText(i == 0 ? "Now" : hourLabel(ht.getString(k), c));
             col.addView(h);
             ImageView ic = icon(Weather.iconFor(hourly.getJSONArray("weather_code").getInt(k),
@@ -263,9 +344,10 @@ final class WeatherPanel extends FrameLayout {
             col.addView(ic, il);
             int pop = hourly.getJSONArray("precipitation_probability").optInt(k, 0);
             TextView p = text(8.5f, 640, 0xFF5AC8FA);
+            adaptivePrecip.add(p);
             p.setText(pop >= 30 ? pop + "%" : " ");
             col.addView(p, lp(0, 2));
-            TextView t = text(11, 600, 0xFFFFFFFF);
+            TextView t = primaryText(11, 600);
             t.setText(Weather.formatTemp(c, hourly.getJSONArray("temperature_2m").getDouble(k)));
             col.addView(t, lp(0, 2));
             hrs.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -282,21 +364,22 @@ final class WeatherPanel extends FrameLayout {
         for (int i = 0; i < days; i++) {
             LinearLayout row = new LinearLayout(c);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            TextView d = text(11, 600, 0xFFFFFFFF);
+            TextView d = primaryText(11, 600);
             d.setText(i == 0 ? "Today" : LocalDate.parse(dt.getString(i))
                     .getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.getDefault()));
             row.addView(d, new LinearLayout.LayoutParams(Ui.dp(40), -2));
             row.addView(icon(Weather.iconFor(dc.getInt(i), true), 14), new LinearLayout.LayoutParams(Ui.dp(14), Ui.dp(14)));
-            TextView l = text(10.5f, 560, 0x99FFFFFF);
+            TextView l = secondaryText(10.5f, 560, 0x99FFFFFF);
             l.setText(Weather.formatTemp(c, lo.getDouble(i)));
             l.setGravity(Gravity.END);
             row.addView(l, new LinearLayout.LayoutParams(Ui.dp(30), -2));
             Range bar = new Range(c, min, max, lo.getDouble(i), hi.getDouble(i));
+            adaptiveRangeBars.add(bar);
             LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, Ui.dp(4), 1f);
             bl.leftMargin = Ui.dp(8);
             bl.rightMargin = Ui.dp(8);
             row.addView(bar, bl);
-            TextView h = text(10.5f, 600, 0xFFFFFFFF);
+            TextView h = primaryText(10.5f, 600);
             h.setText(Weather.formatTemp(c, hi.getDouble(i)));
             row.addView(h, new LinearLayout.LayoutParams(Ui.dp(24), -2));
             card.addView(row, new LinearLayout.LayoutParams(-1, Ui.dp(22)));
@@ -304,7 +387,7 @@ final class WeatherPanel extends FrameLayout {
         divider();
 
         // One quiet line of details.
-        TextView det = text(9.5f, 520, 0xB3FFFFFF);
+        TextView det = secondaryText(9.5f, 520, 0xB3FFFFFF);
         det.setGravity(Gravity.CENTER_HORIZONTAL);
         det.setText("Feels " + Weather.formatTemp(c, cur.getDouble("apparent_temperature")) + "  ·  Humidity "
                 + cur.getInt("relative_humidity_2m") + "%  ·  Wind " + Weather.formatWind(c, cur.getDouble("wind_speed_10m")));
@@ -320,6 +403,7 @@ final class WeatherPanel extends FrameLayout {
     private void divider() {
         View v = new View(getContext());
         v.setBackgroundColor(0x26FFFFFF);
+        adaptiveDividers.add(v);
         LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(0.75f)));
         l.setMargins(0, Ui.dp(10), 0, Ui.dp(10));
         card.addView(v, l);
@@ -335,8 +419,22 @@ final class WeatherPanel extends FrameLayout {
     private ImageView icon(int res, int dp) {
         ImageView iv = new ImageView(getContext());
         iv.setImageResource(res);
-        iv.setImageTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+        iv.setImageTintList(ColorStateList.valueOf(0xFFFFFFFF));
+        adaptiveIcons.add(iv);
         return iv;
+    }
+
+    private TextView primaryText(float sp, int weight) {
+        TextView t = text(sp, weight, 0xFFFFFFFF);
+        adaptivePrimary.add(t);
+        return t;
+    }
+
+    private TextView secondaryText(float sp, int weight, int lightColor) {
+        TextView t = text(sp, weight, lightColor);
+        adaptiveSecondary.add(t);
+        adaptiveSecondaryLight.add(lightColor);
+        return t;
     }
 
     private TextView text(float sp, int weight, int color) {
@@ -363,6 +461,14 @@ final class WeatherPanel extends FrameLayout {
             this.lo = lo;
             this.hi = hi;
             track.setColor(0x33FFFFFF);
+        }
+
+        void setDarkTrack(boolean dark) {
+            int color = dark ? 0x2E141418 : 0x33FFFFFF;
+            if (track.getColor() != color) {
+                track.setColor(color);
+                invalidate();
+            }
         }
 
         @Override

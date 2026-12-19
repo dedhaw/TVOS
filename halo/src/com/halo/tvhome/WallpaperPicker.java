@@ -43,11 +43,14 @@ final class WallpaperPicker extends FrameLayout {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<ImageView> thumbViews = new ArrayList<>();
     private final List<Bitmap> thumbBitmaps = new ArrayList<>();
+    private final List<TextView> adaptiveHeaders = new ArrayList<>();
+    private final TextView titleView;
 
     private Bitmap behind;
     private View initialFocus;
     private boolean open;
     private boolean released;
+    private boolean darkText;
     private volatile int generation;
 
     WallpaperPicker(Context context, SharedPreferences prefs, Host host) {
@@ -76,9 +79,9 @@ final class WallpaperPicker extends FrameLayout {
         header.setGravity(Gravity.CENTER_VERTICAL);
         content.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView title = text(24, 700, 0xFFFFFFFF);
-        title.setText("Wallpaper");
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        titleView = text(24, 700, 0xFFFFFFFF);
+        titleView.setText("Wallpaper");
+        header.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1f));
 
         TextView close = text(13, 600, 0xFFFFFFFF);
         close.setTextColor(Glass.FG);
@@ -141,6 +144,7 @@ final class WallpaperPicker extends FrameLayout {
             ((FrostDrawable) backdrop.getBackground()).updateLiveSnapshot(liveSnap);
             backdrop.invalidate();
         }
+        updateAdaptiveContrast(liveSnap);
     }
 
     private void swapBackdrop(Bitmap snapshot) {
@@ -149,6 +153,36 @@ final class WallpaperPicker extends FrameLayout {
         behind = snapshot;
         if (oldSnapshot != snapshot) recycle(oldSnapshot);
         applyBackdrop();
+        updateAdaptiveContrast(behind);
+    }
+
+    private void updateAdaptiveContrast(Bitmap snap) {
+        boolean nextDark = false;
+        if (!GlassConfig.lighterMode() && snap != null && !snap.isRecycled()) {
+            int sw = backdrop != null && backdrop.getWidth() > 0 ? backdrop.getWidth() : getWidth();
+            int sh = backdrop != null && backdrop.getHeight() > 0 ? backdrop.getHeight() : getHeight();
+            if (sw <= 0 || sh <= 0) {
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                sw = dm.widthPixels;
+                sh = dm.heightPixels;
+            }
+            if (sw > 0 && sh > 0) {
+                float luma = Glass.regionLuma(snap, 0, 0, sw, sh, sw, sh);
+                nextDark = Glass.isLightBackdrop(luma, darkText);
+            }
+        }
+        if (nextDark != darkText) {
+            darkText = nextDark;
+            applyAdaptiveText(darkText);
+        }
+    }
+
+    private void applyAdaptiveText(boolean dark) {
+        if (titleView != null) titleView.setTextColor(dark ? 0xE6141418 : 0xFFFFFFFF);
+        int sub = dark ? 0xB3141418 : 0xB3FFFFFF;
+        for (int i = 0; i < adaptiveHeaders.size(); i++) {
+            adaptiveHeaders.get(i).setTextColor(sub);
+        }
     }
 
     void close() {
@@ -211,10 +245,11 @@ final class WallpaperPicker extends FrameLayout {
         String selected = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
         List<String> names = Scenery.all(getContext());
         if (names.isEmpty()) {
-            TextView empty = text(16, 500, 0xB3FFFFFF);
+            TextView empty = text(16, 500, darkText ? 0xB3141418 : 0xB3FFFFFF);
             empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
             empty.setPadding(Ui.dp(18), Ui.dp(18), Ui.dp(18), Ui.dp(18));
             empty.setFocusable(true);
+            adaptiveHeaders.add(empty);
             cards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             initialFocus = empty;
             return;
@@ -225,11 +260,12 @@ final class WallpaperPicker extends FrameLayout {
             List<String> catNames = entry.getValue();
             if (catNames.isEmpty()) continue;
 
-            TextView header = text(12, 700, 0xB3FFFFFF);
+            TextView header = text(12, 700, darkText ? 0xB3141418 : 0xB3FFFFFF);
             header.setText(Scenery.categoryLabel(category).toUpperCase(java.util.Locale.ROOT));
             header.setLetterSpacing(0.14f);
             header.setPadding(Ui.dp(8), Ui.dp(18), Ui.dp(8), Ui.dp(2));
             header.setFocusable(false);
+            adaptiveHeaders.add(header);
             cards.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
             GridLayout grid = new GridLayout(getContext());
@@ -341,6 +377,7 @@ final class WallpaperPicker extends FrameLayout {
         thumbViews.clear();
         for (Bitmap bitmap : thumbBitmaps) recycle(bitmap);
         thumbBitmaps.clear();
+        adaptiveHeaders.clear();
         cards.removeAllViews();
         initialFocus = null;
     }

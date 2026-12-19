@@ -72,7 +72,7 @@ public class HomeActivity extends Activity
     private int lastDockL, lastDockT, lastDockW, lastDockH;
     private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
     private boolean barExpanded;
-    private boolean weatherDarkText, barDarkText, labelsDarkText;
+    private boolean weatherDarkText, barDarkText, labelsDarkText, npDarkText;
     private final int[] lumaLoc = new int[2];
     private final java.util.concurrent.atomic.AtomicInteger glassGen =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -959,6 +959,8 @@ public class HomeActivity extends Activity
             barDarkText = false;
             if (controlBar != null) controlBar.setDarkText(false);
             applyLabelsContrast(false);
+            npDarkText = false;
+            if (nowPlaying != null) nowPlaying.setDarkText(false);
             return;
         }
 
@@ -998,9 +1000,28 @@ public class HomeActivity extends Activity
 
         if (currentRow > 0 || artKey != null) {
             applyLabelsContrast(false);
+            npDarkText = false;
+            if (nowPlaying != null) nowPlaying.setDarkText(false);
         } else {
             float gLuma = Glass.regionLuma(sample, 0, Math.round(sh * 0.68f), sw, Math.round(sh * 0.28f), sw, sh);
             applyLabelsContrast(Glass.isLightBackdrop(gLuma, labelsDarkText));
+
+            int nl, nt, nw, nh;
+            if (nowPlaying != null && nowPlaying.getWidth() > 0 && nowPlaying.getHeight() > 0) {
+                screenPos(nowPlaying, lumaLoc);
+                nl = lumaLoc[0];
+                nt = lumaLoc[1];
+                nw = nowPlaying.getWidth();
+                nh = nowPlaying.getHeight();
+            } else {
+                nl = Ui.dp(60);
+                nt = Ui.dp(150);
+                nw = Ui.dp(540);
+                nh = Ui.dp(150);
+            }
+            float npLuma = Glass.regionLuma(sample, nl, nt, nw, nh, sw, sh);
+            npDarkText = Glass.isLightBackdrop(npLuma, npDarkText);
+            if (nowPlaying != null) nowPlaying.setDarkText(npDarkText);
         }
     }
 

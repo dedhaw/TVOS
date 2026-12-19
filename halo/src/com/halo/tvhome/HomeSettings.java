@@ -93,12 +93,16 @@ final class HomeSettings extends FrameLayout {
     private final SharedPreferences prefs;
     private final FrameLayout backdrop;
     private final LinearLayout rail;
+    private final TextView railTitle;
     private final LinearLayout paneCards;
     private final TextView paneTitle;
     private final TextView paneHint;
     private final ScrollView scroller;
     private final TextView footer;
     private final List<View> railRows = new ArrayList<>();
+    private final List<ImageView> railIcons = new ArrayList<>();
+    private final List<TextView> railLabels = new ArrayList<>();
+    private final List<TextView> sectionHeaders = new ArrayList<>();
     private final List<View> paneRows = new ArrayList<>();
     private View wallpaperRow;
     private TextView wallpaperValue;
@@ -115,6 +119,7 @@ final class HomeSettings extends FrameLayout {
     private View focusReturn;
     private Bitmap lastBehind;
     private boolean open;
+    private boolean darkText;
     private ValueAnimator panelAnim;
 
     HomeSettings(Context c, Host host, AppRepo repo, SoundFx fx, SharedPreferences prefs) {
@@ -149,6 +154,7 @@ final class HomeSettings extends FrameLayout {
         title.setTextColor(0xFFFFFFFF);
         title.setTextSize(21);
         title.setTypeface(Ui.font(700));
+        railTitle = title;
         rail.addView(title);
         View spacer = new View(c);
         rail.addView(spacer, new LinearLayout.LayoutParams(1, Ui.dp(18)));
@@ -184,6 +190,8 @@ final class HomeSettings extends FrameLayout {
             lp.bottomMargin = Ui.dp(4);
             rail.addView(row, lp);
             railRows.add(row);
+            railIcons.add(icon);
+            railLabels.add(label);
         }
 
         // Right pane
@@ -283,6 +291,7 @@ final class HomeSettings extends FrameLayout {
             ((FrostDrawable) backdrop.getBackground()).updateLiveSnapshot(liveSnap);
             backdrop.invalidate();
         }
+        updateAdaptiveBackdrop(liveSnap);
     }
 
     private void swapBackdrop(Bitmap behind) {
@@ -297,6 +306,53 @@ final class HomeSettings extends FrameLayout {
             }
         }
         applyBackdropGlass();
+        updateAdaptiveBackdrop(behind);
+    }
+
+    private void updateAdaptiveBackdrop(Bitmap snap) {
+        boolean nextDark = false;
+        if (!GlassConfig.lighterMode() && snap != null && !snap.isRecycled()) {
+            int sw = backdrop.getWidth() > 0 ? backdrop.getWidth() : snap.getWidth();
+            int sh = backdrop.getHeight() > 0 ? backdrop.getHeight() : snap.getHeight();
+            if (sw > 0 && sh > 0) {
+                float luma = Glass.regionLuma(snap, 0, 0, sw, sh, sw, sh);
+                nextDark = Glass.isLightBackdrop(luma, darkText);
+            }
+        }
+        if (nextDark != darkText) {
+            darkText = nextDark;
+            applyAdaptiveText(darkText);
+        }
+    }
+
+    private void applyAdaptiveText(boolean dark) {
+        int primary = dark ? 0xE6141418 : 0xFFFFFFFF;
+        int secondary = dark ? 0x99141418 : 0x99FFFFFF;
+        int header = dark ? 0x99141418 : 0x80FFFFFF;
+        railTitle.setTextColor(primary);
+        applyRailRowsInk(dark);
+        paneTitle.setTextColor(primary);
+        paneHint.setTextColor(secondary);
+        for (int i = 0; i < sectionHeaders.size(); i++) {
+            sectionHeaders.get(i).setTextColor(header);
+        }
+        if (statusReset != null) {
+            footer.setTextColor(dark ? 0xFF007AFF : 0xFF5AC8FA);
+        } else {
+            footer.setTextColor(secondary);
+        }
+    }
+
+    private void applyRailRowsInk(boolean dark) {
+        for (int i = 0; i < railRows.size(); i++) {
+            boolean active = i == category;
+            if (i < railIcons.size()) {
+                railIcons.get(i).setImageTintList((!active && dark) ? Glass.FG_LIGHT_BG : INK_PRIMARY);
+            }
+            if (i < railLabels.size()) {
+                railLabels.get(i).setTextColor((!active && dark) ? Glass.FG_LIGHT_BG : INK_RAIL);
+            }
+        }
     }
 
     /** Opens the overlay. @param behind a blurred snapshot of the home screen (or null). */
@@ -316,6 +372,7 @@ final class HomeSettings extends FrameLayout {
         apps.clear();
         apps.addAll(repo.loadAll());
         selectCategory(CAT_LOOK);
+        footer.setTextColor(darkText ? 0x99141418 : 0x99FFFFFF);
         setVisibility(VISIBLE);
         if (GlassConfig.lighterMode()) {
             setAlpha(1f);
@@ -431,6 +488,7 @@ final class HomeSettings extends FrameLayout {
             View v = railRows.get(i);
             v.setBackground(Glass.settingsCategory(14, i == idx));
         }
+        applyRailRowsInk(darkText);
         paneTitle.setText(CAT_LABELS[idx]);
         paneHint.setText(CAT_HINTS[idx]);
         rebuildPane();
@@ -442,6 +500,7 @@ final class HomeSettings extends FrameLayout {
         int prevRowIdx = cur != null ? paneRows.indexOf(cur) : -1;
         paneCards.removeAllViews();
         paneRows.clear();
+        sectionHeaders.clear();
         switch (category) {
             case CAT_LOOK: buildLook(); break;
             case CAT_WEATHER: buildWeather(); break;
@@ -665,6 +724,7 @@ final class HomeSettings extends FrameLayout {
         inlineMode = true;
         paneCards.removeAllViews();
         paneRows.clear();
+        sectionHeaders.clear();
         LinearLayout card = card();
         TextView t = text(11, 600, 0xFFFFFFFF);
         t.setText("City search");
@@ -954,6 +1014,7 @@ final class HomeSettings extends FrameLayout {
                     GlassConfig.setLighterMode(!GlassConfig.lighterMode());
                     host.onGlassChanged();
                     applyBackdropGlass();
+                    updateAdaptiveBackdrop(lastBehind);
                     rebuildPane();
                     status("Lighter mode " + (GlassConfig.lighterMode() ? "on" : "off"));
                 });
@@ -989,6 +1050,7 @@ final class HomeSettings extends FrameLayout {
         inlineMode = true;
         paneCards.removeAllViews();
         paneRows.clear();
+        sectionHeaders.clear();
         LinearLayout card = card();
         TextView t = text(11, 600, 0xFFFFFFFF);
         t.setText("Profile name");
@@ -1038,6 +1100,7 @@ final class HomeSettings extends FrameLayout {
     private void confirmReset() {
         paneCards.removeAllViews();
         paneRows.clear();
+        sectionHeaders.clear();
         LinearLayout card = card();
         TextView t = text(11, 600, 0xFFFFFFFF);
         t.setText("Reset all settings?");
@@ -1103,12 +1166,13 @@ final class HomeSettings extends FrameLayout {
     private void sectionHeader(String text) {
         TextView t = new TextView(getContext());
         t.setText(text.toUpperCase());
-        t.setTextColor(0x80FFFFFF);
+        t.setTextColor(darkText ? 0x99141418 : 0x80FFFFFF);
         t.setTextSize(9.5f);
         t.setTypeface(Ui.font(700));
         t.setLetterSpacing(0.08f);
         t.setPadding(Ui.dp(2), Ui.dp(10), Ui.dp(2), Ui.dp(4));
         t.setIncludeFontPadding(false);
+        sectionHeaders.add(t);
         paneCards.addView(t);
     }
 
@@ -1240,9 +1304,10 @@ final class HomeSettings extends FrameLayout {
     private void status(String msg) {
         if (statusReset != null) ui.removeCallbacks(statusReset);
         footer.setText(msg);
-        footer.setTextColor(0xFF5AC8FA);
+        footer.setTextColor(darkText ? 0xFF007AFF : 0xFF5AC8FA);
         statusReset = () -> {
-            footer.setTextColor(0x99FFFFFF);
+            statusReset = null;
+            footer.setTextColor(darkText ? 0x99141418 : 0x99FFFFFF);
             footer.setText(reordering ? "Up / Down to move   ·   OK or Back when done"
                     : "OK to change   ·   Back to go back");
         };
