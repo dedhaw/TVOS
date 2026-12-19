@@ -238,6 +238,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private boolean clearPill;
     private boolean prismatic;
     private boolean released;
+    private boolean liveBakeInFlight;
     private GlassOptics optics;
 
     private float lightDirX = -0.60f;
@@ -370,30 +371,73 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         if (prev != b) recycleSafely(prev);
     }
 
-    /** Updates the live-sampled frost snapshot, cancelling any pending or baked static lens. */
+    /**
+     * Updates the live-sampled backdrop snapshot. When optical refraction is enabled, keeps the
+     * current GPU-baked Liquid Glass surface visible and coalesces an async GPU re-bake so
+     * surfaces like the Sidebar never degrade to the flat unbaked wash.
+     */
     void updateLiveSnapshot(Bitmap snapshot) {
         if (released || snapshot == null || snapshot.isRecycled()) return;
-        bakeGen++;
-        pendingSnap = null;
-        pendingOptics = null;
-        pendingSnapHash = 0L;
-        pendingW = pendingH = 0;
-        if (refractedBmp != null || refractedShader != null) {
-            final Bitmap prev = refractedBmp;
-            refractedBmp = null;
-            bakedAspect = 0f;
-            bakedW = bakedH = 0;
-            bakedRadius = 0f;
-            refractedShader = null;
-            refracted.setShader(null);
-            recycleSafely(prev);
-        }
         this.frostBmp = snapshot;
         this.shader = new BitmapShader(snapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         this.frost.setShader(shader);
         int sw = host.getResources().getDisplayMetrics().widthPixels;
+        int sh = host.getResources().getDisplayMetrics().heightPixels;
         this.scale = sw > 0 && snapshot.getWidth() > 0 ? sw / (float) snapshot.getWidth() : 1f;
-        invalidateSelf();
+
+        if (!GlassConfig.refract() || GlassConfig.lighterMode() || optics == null) {
+            invalidateSelf();
+            return;
+        }
+        if (liveBakeInFlight) return;
+        final int w = host.getWidth();
+        final int h = host.getHeight();
+        if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) {
+            invalidateSelf();
+            return;
+        }
+        final Bitmap workSnap;
+        try {
+            workSnap = snapshot.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (workSnap == null) return;
+
+        liveBakeInFlight = true;
+        final int gen = ++bakeGen;
+        restingPosition(host, loc);
+        final int left = loc[0];
+        final int top = loc[1];
+        final float rad = radius;
+        final GlassOptics o = optics;
+        try {
+            LiquidGlass.EXECUTOR.execute(() -> {
+                Bitmap baked = null;
+                try {
+                    if (!released && gen == bakeGen && !workSnap.isRecycled()) {
+                        baked = LiquidGlass.bakeFromSnapshot(workSnap, sw, sh, left, top, w, h, rad, o);
+                    }
+                } finally {
+                    if (!workSnap.isRecycled()) workSnap.recycle();
+                }
+                final Bitmap result = baked;
+                host.post(() -> {
+                    liveBakeInFlight = false;
+                    boolean active = !released && gen == bakeGen && host.isAttachedToWindow()
+                            && host.getWidth() == w && host.getHeight() == h;
+                    if (active && result != null) {
+                        setRefracted(result, w, h, left, top, rad, o);
+                        host.invalidate();
+                    } else if (result != null && !result.isRecycled()) {
+                        result.recycle();
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            liveBakeInFlight = false;
+            if (!workSnap.isRecycled()) workSnap.recycle();
+        }
     }
 
     /** Marks this drawable released, cancels any active glow animation, and recycles held bitmaps. */
