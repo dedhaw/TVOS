@@ -29,6 +29,11 @@ Halo Home brings Apple tvOS-style looping aerials and high-resolution still wall
 - **Rule:** `WallpaperPicker.buildGrid()` queues `loadThumb()` outward (`start + d`, `start - d`) from the selected wallpaper and drops stale work whenever `generation != taskGeneration`. `Scenery.thumb()` decodes `RGB_565` bitmaps near `THUMB_W x THUMB_H` (`480x270`) via `inSampleSize` (`photoThumb`) or `getScaledFrameAtTime` (`videoThumb`) and caches JPEGs under `getCacheDir()/wallpaper-thumbs/` (PR #32).
 - **Why:** Decoding full-4K/1080p assets sequentially stalled the picker and risked OOM on 1.5 GB TVs.
 
+### 5. Host-side wallpaper fitting, letterbox cropping, and stdin-safe ADB/ffmpeg loops
+- **Rule:** `fit-wallpapers.sh` (invoked via `make fit-wallpapers`) walks `files/wallpapers/` and its category subfolders (skipping `art/` to preserve high-res Art Mode assets), detects baked-in letterbox bars via 3-channel RGB row-brightness sampling (`sum(row) // (w * 3) > 8`), crops and cover-scales assets to the TV's `wm size`, and skips already-fitted stills and videos without redundant re-encoding.
+- **Rule:** All host-side ADB/ffmpeg loops MUST read from FD 3 (`<&3 ... 3< <(...)`) with `adb shell -n`, `tr -d '\r'`, `ffmpeg -nostdin`, and `</dev/null` so child processes cannot consume stdin and truncate paths (PR #45).
+- **Why:** Piping directly into `while read` lets `adb`/`ffmpeg` drain buffered paths from stdin, and re-encoding already-fitted assets wastes time and degrades quality.
+
 ## Consequences & Non-Goals
 
 - **Non-Goal:** The launcher never fetches wallpapers over the network on-TV; curation happens via host-side `make` / shell scripts.
