@@ -2228,8 +2228,8 @@ public class HomeActivity extends Activity
                 int w = src.getWidth(), h = Math.min(src.getHeight(), Math.round(src.getWidth() * 9f / 16f));
                 crop = Bitmap.createBitmap(src, 0, (src.getHeight() - h) / 2, w, h);
                 // The main backdrop first, so the screen changes as soon as possible...
-                // Darken on the small image, then scale once: far cheaper than working at full size.
-                final Bitmap bg = Art.toScreen(Art.dim(Art.scrim(Art.glassBlur(crop)), 0x4D000000), dm);
+                // Build at screen resolution so HD artwork stays crisp and scrim gradients stay smooth.
+                final Bitmap bg = Art.coverBackdrop(crop, dm);
                 if (!key.equals(artKey)) {
                     recycleNow(bg);
                     return;

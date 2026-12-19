@@ -1,6 +1,7 @@
 package com.halo.tvhome;
 
 import android.content.ComponentName;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -29,9 +30,22 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /** Now Playing card on the Top Shelf: artwork, title, progress and transport controls. */
 final class NowPlayingCard extends LinearLayout {
@@ -86,6 +100,23 @@ final class NowPlayingCard extends LinearLayout {
     private Bitmap lastArt;
     private boolean controlsShown;
     private boolean started, shown;
+
+    private ExecutorService artLoader;
+
+    private ExecutorService artLoader() {
+        if (artLoader == null || artLoader.isShutdown()) {
+            artLoader = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "HaloArt");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return artLoader;
+    }
+    private String currentTrackKey;
+    private String hdArtTrackKey;
+    private String fetchingTrackKey;
+    private Bitmap hdArt;
 
     private final MediaController.Callback callback = new MediaController.Callback() {
         @Override public void onPlaybackStateChanged(PlaybackState s) { refresh(); }
@@ -387,6 +418,14 @@ final class NowPlayingCard extends LinearLayout {
         }
     }
 
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (artLoader != null) artLoader.shutdownNow();
+        artLoader = null;
+        fetchingTrackKey = null;
+    }
+
     private void pick(List<MediaController> list) {
         MediaController best = null;
         if (list != null) {
@@ -473,6 +512,11 @@ final class NowPlayingCard extends LinearLayout {
                     ? R.drawable.ic_pause : R.drawable.ic_play);
             setArt(m);
             updateProgress();
+        } else {
+            hdArt = null;
+            hdArtTrackKey = null;
+            fetchingTrackKey = null;
+            currentTrackKey = null;
         }
         if (show != shown) {
             shown = show;
@@ -492,20 +536,43 @@ final class NowPlayingCard extends LinearLayout {
         }
     }
 
+    private static final int MAX_ART_DIM = 1400;
+    private static final int MAX_ART_BYTES = 4 * 1024 * 1024;
+    private static final int HTTP_ART_TIMEOUT_MS = 4000;
+    private static final int ITUNES_TIMEOUT_MS = 3500;
+
     private void setArt(MediaMetadata m) {
+        String pkg = controller != null && controller.getPackageName() != null
+                ? controller.getPackageName() : "";
+        String rawTitle = m.getString(MediaMetadata.METADATA_KEY_TITLE);
+        String rawArtist = m.getString(MediaMetadata.METADATA_KEY_ARTIST);
+        String rawAlbum = m.getString(MediaMetadata.METADATA_KEY_ALBUM);
+        String rawUri = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
+        if (rawUri == null) rawUri = m.getString(MediaMetadata.METADATA_KEY_ART_URI);
+        if (rawUri == null) rawUri = m.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI);
+
+        final String titleStr = rawTitle != null ? rawTitle : "";
+        final String artistStr = rawArtist != null ? rawArtist : "";
+        final String albumStr = rawAlbum != null ? rawAlbum : "";
+        final String artUri = rawUri;
+        final String trackKey = pkg + "|" + titleStr + "|" + artistStr + "|" + albumStr
+                + "|" + (artUri != null ? artUri : "");
+        currentTrackKey = trackKey;
+
+        // Fast path: keep already-fetched HD art so 1s poll() does not downgrade or re-fetch.
+        if (trackKey.equals(hdArtTrackKey) && hdArt != null && !hdArt.isRecycled()) {
+            lastArt = hdArt;
+            listener.onArtwork(hdArt);
+            art.setImageBitmap(hdArt);
+            return;
+        }
+        hdArt = null;
+        hdArtTrackKey = null;
+
         Bitmap b = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
         if (b == null) b = m.getBitmap(MediaMetadata.METADATA_KEY_ART);
         if (b == null) b = m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
-        if (b == null) {
-            String uri = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
-            if (uri == null) uri = m.getString(MediaMetadata.METADATA_KEY_ART_URI);
-            if (uri != null && (uri.startsWith("content:") || uri.startsWith("android.resource:"))) {
-                try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(uri))) {
-                    b = BitmapFactory.decodeStream(in);
-                } catch (Exception ignored) {
-                }
-            }
-        }
+
         // Always pass it on: players may reuse one Bitmap object across tracks, so identity
         // says nothing. The home screen compares the actual pictures.
         lastArt = b;
@@ -514,12 +581,214 @@ final class NowPlayingCard extends LinearLayout {
             art.setImageBitmap(b);
         } else {
             try {
-                Drawable d = getContext().getPackageManager().getApplicationIcon(controller.getPackageName());
+                Drawable d = controller != null
+                        ? getContext().getPackageManager().getApplicationIcon(pkg)
+                        : null;
                 art.setImageDrawable(d);
             } catch (PackageManager.NameNotFoundException e) {
                 art.setImageDrawable(null);
             }
         }
+
+        final int curMax = b != null ? Math.max(b.getWidth(), b.getHeight()) : 0;
+        if (curMax < 800 && !trackKey.equals(fetchingTrackKey)) {
+            fetchingTrackKey = trackKey;
+            try {
+                artLoader().submit(() -> {
+                    Bitmap best = null;
+                    if (artUri != null) {
+                        if (artUri.startsWith("http://") || artUri.startsWith("https://")) {
+                            String fetchUri = artUri;
+                            if (fetchUri.contains("i.scdn.co/image/ab67616d00001e02")) {
+                                fetchUri = fetchUri.replace("ab67616d00001e02", "ab67616d0000b273");
+                            } else if (fetchUri.contains("i.scdn.co/image/ab67616d00004851")) {
+                                fetchUri = fetchUri.replace("ab67616d00004851", "ab67616d0000b273");
+                            }
+                            best = decodeBounded(fetchBytes(fetchUri, HTTP_ART_TIMEOUT_MS, MAX_ART_BYTES),
+                                    MAX_ART_DIM);
+                        } else if (artUri.startsWith("content:") || artUri.startsWith("android.resource:")) {
+                            best = decodeContentUri(artUri);
+                        }
+                    }
+
+                    int bestMax = best != null ? Math.max(best.getWidth(), best.getHeight()) : 0;
+                    if (bestMax < 800 && !artistStr.isEmpty()
+                            && (!albumStr.isEmpty() || !titleStr.isEmpty())) {
+                        Bitmap itunes = fetchItunesArt(titleStr, artistStr, albumStr);
+                        if (itunes != null) {
+                            int itunesMax = Math.max(itunes.getWidth(), itunes.getHeight());
+                            if (itunesMax > bestMax) {
+                                if (best != null && !best.isRecycled()) best.recycle();
+                                best = itunes;
+                            } else if (!itunes.isRecycled()) {
+                                itunes.recycle();
+                            }
+                        }
+                    }
+
+                    if (best != null && Math.max(best.getWidth(), best.getHeight()) > curMax) {
+                        final Bitmap finalBest = best;
+                        handler.post(() -> {
+                            if (!isAttachedToWindow() || !shown || !trackKey.equals(currentTrackKey)) {
+                                if (!finalBest.isRecycled()) finalBest.recycle();
+                                return;
+                            }
+                            hdArt = finalBest;
+                            hdArtTrackKey = trackKey;
+                            lastArt = finalBest;
+                            art.setImageBitmap(finalBest);
+                            listener.onArtwork(finalBest);
+                        });
+                    } else if (best != null && !best.isRecycled()) {
+                        best.recycle();
+                    }
+                });
+            } catch (RejectedExecutionException ignored) {
+            }
+        }
+    }
+
+    private Bitmap decodeContentUri(String uriStr) {
+        try {
+            Uri uri = Uri.parse(uriStr);
+            ContentResolver cr = getContext().getContentResolver();
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            try (InputStream in = cr.openInputStream(uri)) {
+                if (in == null) return null;
+                BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
+            int sample = 1;
+            while (Math.max(opts.outWidth / sample, opts.outHeight / sample) > MAX_ART_DIM) {
+                sample *= 2;
+            }
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sample;
+            try (InputStream in = cr.openInputStream(uri)) {
+                if (in == null) return null;
+                return BitmapFactory.decodeStream(in, null, opts);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap fetchItunesArt(String titleStr, String artistStr, String albumStr) {
+        try {
+            String term = artistStr + " " + (!albumStr.isEmpty() ? albumStr : titleStr);
+            String queryUrl = "https://itunes.apple.com/search?media=music&entity=song&limit=5&term="
+                    + URLEncoder.encode(term, "UTF-8");
+            byte[] jsonBytes = fetchBytes(queryUrl, ITUNES_TIMEOUT_MS, 512 * 1024);
+            if (jsonBytes == null) return null;
+            JSONObject root = new JSONObject(new String(jsonBytes, StandardCharsets.UTF_8));
+            JSONArray results = root.optJSONArray("results");
+            if (results == null || results.length() == 0) return null;
+
+            String normArtist = normalizeMeta(artistStr);
+            String normTitle = normalizeMeta(titleStr);
+            String normAlbum = normalizeMeta(albumStr);
+
+            for (int i = 0; i < results.length(); i++) {
+                if (Thread.currentThread().isInterrupted()) return null;
+                JSONObject item = results.optJSONObject(i);
+                if (item == null) continue;
+                String rArtist = normalizeMeta(item.optString("artistName", ""));
+                if (!normMatch(rArtist, normArtist)) continue;
+                String rTrack = normalizeMeta(item.optString("trackName", ""));
+                String rCollection = normalizeMeta(item.optString("collectionName", ""));
+                boolean workMatches = normMatch(rTrack, normTitle)
+                        || normMatch(rCollection, normAlbum)
+                        || normMatch(rTrack, normAlbum)
+                        || normMatch(rCollection, normTitle);
+                if (!workMatches) continue;
+
+                String artUrl = item.optString("artworkUrl100", "");
+                if (artUrl.isEmpty()) continue;
+                String hiResUrl = artUrl.replace("100x100bb", "1200x1200bb");
+                byte[] imgBytes = fetchBytes(hiResUrl, HTTP_ART_TIMEOUT_MS, MAX_ART_BYTES);
+                Bitmap bmp = decodeBounded(imgBytes, MAX_ART_DIM);
+                if (bmp != null) return bmp;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String normalizeMeta(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.US).replaceAll("[^\\p{L}\\p{Nd}]", "");
+    }
+
+    private static boolean normMatch(String a, String b) {
+        return !a.isEmpty() && !b.isEmpty() && (a.equals(b) || a.contains(b) || b.contains(a));
+    }
+
+    private static byte[] fetchBytes(String urlStr, int timeoutMs, int maxBytes) {
+        HttpURLConnection conn = null;
+        try {
+            String currentUrl = urlStr;
+            for (int redirects = 0; redirects < 4; redirects++) {
+                if (Thread.currentThread().isInterrupted()) return null;
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                conn.setInstanceFollowRedirects(true);
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) return null;
+                    currentUrl = new URL(url, loc).toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) return null;
+                int contentLen = conn.getContentLength();
+                if (contentLen > maxBytes) return null;
+                try (InputStream in = conn.getInputStream()) {
+                    return readBytes(in, maxBytes);
+                }
+            }
+            return null;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static byte[] readBytes(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            if (Thread.currentThread().isInterrupted()) return null;
+            total += n;
+            if (total > maxBytes) return null;
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static Bitmap decodeBounded(byte[] data, int maxDim) {
+        if (data == null || data.length == 0) return null;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
+        int sample = 1;
+        while (Math.max(opts.outWidth / sample, opts.outHeight / sample) > maxDim) {
+            sample *= 2;
+        }
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = sample;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
     }
 
     private void updateProgress() {
