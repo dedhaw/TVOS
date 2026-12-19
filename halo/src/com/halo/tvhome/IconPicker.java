@@ -99,6 +99,8 @@ final class IconPicker extends FrameLayout {
     // Phone / Mac drop subview
     private final LinearLayout dropContent;
     private final ImageView qrImg;
+    private final TextView dropTitle;
+    private final TextView dropSub;
     private final TextView dropUrlView;
     private final TextView dropStatusView;
     private final TextView dropBackBtn;
@@ -113,6 +115,7 @@ final class IconPicker extends FrameLayout {
     private int style = Art.STYLE_AUTO;
     private boolean dropMode = false;
     private boolean busySaving = false;
+    private boolean darkText;
     private LanDropServer dropServer;
 
     IconPicker(Context c, Host host, AppRepo repo) {
@@ -307,11 +310,11 @@ final class IconPicker extends FrameLayout {
         diLp.leftMargin = Ui.dp(24);
         dropContent.addView(dropInfo, diLp);
 
-        TextView dropTitle = text(16f, 700, 0xFFFFFFFF);
+        dropTitle = text(16f, 700, 0xFFFFFFFF);
         dropTitle.setText("Upload Icon from Phone or Mac");
         dropInfo.addView(dropTitle);
 
-        TextView dropSub = text(11.5f, 500, 0xB3FFFFFF);
+        dropSub = text(11.5f, 500, 0xB3FFFFFF);
         dropSub.setText("Scan the QR code or open this address in any browser on the same Wi-Fi network. Uploaded images update and save automatically.");
         LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(-1, -2);
         dsLp.topMargin = Ui.dp(6);
@@ -372,6 +375,7 @@ final class IconPicker extends FrameLayout {
         this.selectedUrl = null;
 
         applyBackdropGlass();
+        updateAdaptiveContrast(behind);
         titleView.setText("Customize Icon \u00b7 " + app.label);
         backHintView.setText("Back to close");
         pickerContent.setVisibility(VISIBLE);
@@ -855,6 +859,39 @@ final class IconPicker extends FrameLayout {
             ((FrostDrawable) panel.getBackground()).updateLiveSnapshot(liveSnap);
             panel.invalidate();
         }
+        updateAdaptiveContrast(liveSnap);
+    }
+
+    private void updateAdaptiveContrast(Bitmap snap) {
+        boolean nextDark = false;
+        if (!GlassConfig.lighterMode() && snap != null && !snap.isRecycled()) {
+            int sw = backdrop != null && backdrop.getWidth() > 0 ? backdrop.getWidth() : getWidth();
+            int sh = backdrop != null && backdrop.getHeight() > 0 ? backdrop.getHeight() : getHeight();
+            if (sw <= 0 || sh <= 0) {
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                sw = dm.widthPixels;
+                sh = dm.heightPixels;
+            }
+            if (sw > 0 && sh > 0) {
+                float luma = Glass.regionLuma(snap, 0, 0, sw, sh, sw, sh);
+                nextDark = Glass.isLightBackdrop(luma, darkText);
+            }
+        }
+        if (nextDark != darkText) {
+            darkText = nextDark;
+            applyAdaptiveText(darkText);
+        }
+    }
+
+    private void applyAdaptiveText(boolean dark) {
+        int primary = dark ? 0xE6141418 : 0xFFFFFFFF;
+        int secondary = dark ? 0x99141418 : 0x99FFFFFF;
+        if (titleView != null) titleView.setTextColor(primary);
+        if (backHintView != null) backHintView.setTextColor(secondary);
+        if (statusView != null) statusView.setTextColor(secondary);
+        if (dropTitle != null) dropTitle.setTextColor(primary);
+        if (dropSub != null) dropSub.setTextColor(dark ? 0x99141418 : 0xB3FFFFFF);
+        if (dropStatusView != null) dropStatusView.setTextColor(secondary);
     }
 
     private void releaseBackdropGlass() {

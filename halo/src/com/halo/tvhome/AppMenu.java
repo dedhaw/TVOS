@@ -47,6 +47,11 @@ final class AppMenu extends FrameLayout {
     private Runnable onClose;
     private ValueAnimator panelAnim;
     private boolean open;
+    private boolean darkText;
+    private TextView headView;
+    private final List<TextView> rowTitles = new ArrayList<>();
+    private final List<ImageView> rowIcons = new ArrayList<>();
+    private final int[] lumaLoc = new int[2];
 
     AppMenu(Context c) {
         super(c);
@@ -81,9 +86,57 @@ final class AppMenu extends FrameLayout {
     /** Updates live glass surface from a caller-owned double buffer without recycling it. */
     void updateLiveBackdrop(Bitmap liveSnap) {
         if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        updateDarkText(liveSnap);
         if (card != null && card.getBackground() instanceof FrostDrawable) {
             ((FrostDrawable) card.getBackground()).updateLiveSnapshot(liveSnap);
             card.invalidate();
+        }
+    }
+
+    private void clearAdaptiveViews() {
+        headView = null;
+        rowTitles.clear();
+        rowIcons.clear();
+    }
+
+    private void updateDarkText(Bitmap snap) {
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        int l, t, w, h;
+        if (card != null && card.getWidth() > 0 && card.getHeight() > 0) {
+            card.getLocationOnScreen(lumaLoc);
+            l = lumaLoc[0];
+            t = lumaLoc[1];
+            w = card.getWidth();
+            h = card.getHeight();
+        } else {
+            w = Ui.dp(WIDTH);
+            h = Ui.dp(200);
+            l = (sw - w) / 2;
+            t = (sh - h) / 2;
+        }
+        updateDarkTextForRect(snap, l, t, w, h, sw, sh);
+    }
+
+    private void updateDarkTextForRect(Bitmap snap, int l, int t, int w, int h, int sw, int sh) {
+        boolean next = !GlassConfig.lighterMode() && snap != null && !snap.isRecycled()
+                && Glass.isLightBackdrop(Glass.regionLuma(snap, l, t, w, h, sw, sh), darkText);
+        if (next != darkText) {
+            darkText = next;
+            applyAdaptiveColors();
+        }
+    }
+
+    private void applyAdaptiveColors() {
+        if (headView != null) {
+            headView.setTextColor(darkText ? 0x99141418 : 0x99FFFFFF);
+        }
+        ColorStateList fg = darkText ? Glass.FG_LIGHT_BG : TEXT;
+        for (int i = 0, n = rowTitles.size(); i < n; i++) {
+            rowTitles.get(i).setTextColor(fg);
+        }
+        for (int i = 0, n = rowIcons.size(); i < n; i++) {
+            rowIcons.get(i).setImageTintList(fg);
         }
     }
 
@@ -96,6 +149,8 @@ final class AppMenu extends FrameLayout {
         releaseCardFrost();
         this.onClose = onClose;
         this.open = true;
+        this.darkText = false;
+        clearAdaptiveViews();
         card.removeAllViews();
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
@@ -106,7 +161,7 @@ final class AppMenu extends FrameLayout {
         if (snap != null) fd.bakeRefractionAsync(snap, popOptics);
         card.setBackground(fd);
 
-        TextView head = text(11.5f, 600, 0x99FFFFFF);
+        TextView head = headView = text(11.5f, 600, 0x99FFFFFF);
         head.setText(title);
         head.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(6));
         card.addView(head);
@@ -124,6 +179,7 @@ final class AppMenu extends FrameLayout {
         int[] loc = new int[2];
         anchor.getLocationOnScreen(loc);
         int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
         int ch = card.getMeasuredHeight(), gap = Ui.dp(14);
         float scaleH = anchor.getHeight() * (anchor.getScaleY() - 1) / 2;
         int x = Math.max(Ui.dp(24), Math.min(loc[0], sw - Ui.dp(WIDTH) - Ui.dp(24)));
@@ -131,6 +187,12 @@ final class AppMenu extends FrameLayout {
         int y = above > Ui.dp(24) ? above : (int) (loc[1] + anchor.getHeight() + scaleH) + gap;
         card.setTranslationX(x);
         card.setTranslationY(y);
+        int rectW = Ui.dp(WIDTH);
+        int rectH = ch > 0 ? ch : Ui.dp(200);
+        int rectX = ch > 0 ? x : (sw - rectW) / 2;
+        int rectY = ch > 0 ? y : (sh - rectH) / 2;
+        updateDarkTextForRect(behind, rectX, rectY, rectW, rectH, sw, sh);
+        applyAdaptiveColors();
         card.setPivotX(Ui.dp(30));
         card.setPivotY(above > Ui.dp(24) ? ch : 0);
         card.setAlpha(0f);
@@ -225,6 +287,8 @@ final class AppMenu extends FrameLayout {
         card.setAlpha(1f);
         card.setScaleX(1f);
         card.setScaleY(1f);
+        darkText = false;
+        clearAdaptiveViews();
         card.removeAllViews();
         releaseCardFrost();
     }
@@ -248,6 +312,8 @@ final class AppMenu extends FrameLayout {
             panelAnim.cancel();
             panelAnim = null;
         }
+        darkText = false;
+        clearAdaptiveViews();
         releaseCardFrost();
         super.onDetachedFromWindow();
     }
@@ -270,6 +336,10 @@ final class AppMenu extends FrameLayout {
         iv.setImageTintList(it.destructive ? RED : TEXT);
         iv.setDuplicateParentStateEnabled(true);
         r.addView(iv, new LinearLayout.LayoutParams(Ui.dp(15), Ui.dp(15)));
+        if (!it.destructive) {
+            rowTitles.add(t);
+            rowIcons.add(iv);
+        }
         r.setOnClickListener(v -> {
             Drawable bg = card.getBackground();
             if (bg instanceof FrostDrawable) {

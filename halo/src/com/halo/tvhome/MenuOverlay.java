@@ -16,6 +16,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.IntConsumer;
 
 /** A tvOS-style glass action sheet: dark frosted card, the focused row turns white. */
@@ -25,6 +27,10 @@ final class MenuOverlay extends FrameLayout {
     private Runnable onClose;
     private ValueAnimator panelAnim;
     private boolean open;
+    private boolean darkText;
+    private TextView titleView, subView;
+    private final List<TextView> rowViews = new ArrayList<>();
+    private final int[] lumaLoc = new int[2];
 
     MenuOverlay(Context c) {
         super(c);
@@ -60,9 +66,53 @@ final class MenuOverlay extends FrameLayout {
     /** Updates live glass surface from a caller-owned double buffer without recycling it. */
     void updateLiveBackdrop(Bitmap liveSnap) {
         if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        updateDarkText(liveSnap);
         if (card != null && card.getBackground() instanceof FrostDrawable) {
             ((FrostDrawable) card.getBackground()).updateLiveSnapshot(liveSnap);
             card.invalidate();
+        }
+    }
+
+    private void clearAdaptiveViews() {
+        titleView = null;
+        subView = null;
+        rowViews.clear();
+    }
+
+    private void updateDarkText(Bitmap snap) {
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        int l, t, w, h;
+        if (card != null && card.getWidth() > 0 && card.getHeight() > 0 && isShown()) {
+            card.getLocationOnScreen(lumaLoc);
+            l = lumaLoc[0];
+            t = lumaLoc[1];
+            w = card.getWidth();
+            h = card.getHeight();
+        } else {
+            w = Ui.dp(340);
+            h = Ui.dp(260);
+            l = (sw - w) / 2;
+            t = (sh - h) / 2;
+        }
+        boolean next = !GlassConfig.lighterMode() && snap != null && !snap.isRecycled()
+                && Glass.isLightBackdrop(Glass.regionLuma(snap, l, t, w, h, sw, sh), darkText);
+        if (next != darkText) {
+            darkText = next;
+            applyAdaptiveColors();
+        }
+    }
+
+    private void applyAdaptiveColors() {
+        if (titleView != null) {
+            titleView.setTextColor(darkText ? 0xE6141418 : 0xFFFFFFFF);
+        }
+        if (subView != null) {
+            subView.setTextColor(darkText ? 0x99141418 : 0x99FFFFFF);
+        }
+        ColorStateList rowFg = darkText ? Glass.FG_LIGHT_BG : Glass.FG;
+        for (int i = 0, n = rowViews.size(); i < n; i++) {
+            rowViews.get(i).setTextColor(rowFg);
         }
     }
 
@@ -78,6 +128,8 @@ final class MenuOverlay extends FrameLayout {
         releaseCardFrost();
         this.open = true;
         this.onClose = onClose;
+        this.darkText = false;
+        clearAdaptiveViews();
         card.removeAllViews();
         setBackgroundColor(0x66000000);
         int cl = GlassConfig.clarity();
@@ -88,9 +140,10 @@ final class MenuOverlay extends FrameLayout {
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), optics);
         card.setBackground(fd);
         if (snap != null) fd.bakeRefractionAsync(snap, optics);
+        updateDarkText(behind);
         Context c = getContext();
 
-        TextView t = new TextView(c);
+        TextView t = titleView = new TextView(c);
         t.setText(title);
         t.setTextColor(0xFFFFFFFF);
         t.setTextSize(21);
@@ -98,7 +151,7 @@ final class MenuOverlay extends FrameLayout {
         t.setGravity(Gravity.CENTER);
         card.addView(t);
         if (subtitle != null) {
-            TextView s = new TextView(c);
+            TextView s = subView = new TextView(c);
             s.setText(subtitle);
             s.setTextColor(0x99FFFFFF);
             s.setTextSize(13);
@@ -110,9 +163,7 @@ final class MenuOverlay extends FrameLayout {
         View spacer = new View(c);
         card.addView(spacer, new LinearLayout.LayoutParams(1, Ui.dp(14)));
 
-        ColorStateList text = new ColorStateList(
-                new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {0xFF000000, 0xFFFFFFFF});
+        ColorStateList text = darkText ? Glass.FG_LIGHT_BG : Glass.FG;
         for (int i = 0; i < items.length; i++) {
             final int idx = i;
             TextView row = new TextView(c);
@@ -135,7 +186,9 @@ final class MenuOverlay extends FrameLayout {
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.topMargin = Ui.dp(4);
             card.addView(row, lp);
+            rowViews.add(row);
         }
+        applyAdaptiveColors();
 
         setVisibility(VISIBLE);
         setAlpha(0f);
@@ -215,6 +268,8 @@ final class MenuOverlay extends FrameLayout {
         setAlpha(1f);
         card.setScaleX(1f);
         card.setScaleY(1f);
+        darkText = false;
+        clearAdaptiveViews();
         card.removeAllViews();
         releaseCardFrost();
     }
@@ -240,6 +295,8 @@ final class MenuOverlay extends FrameLayout {
             panelAnim.cancel();
             panelAnim = null;
         }
+        darkText = false;
+        clearAdaptiveViews();
         releaseCardFrost();
         super.onDetachedFromWindow();
     }

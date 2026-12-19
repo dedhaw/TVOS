@@ -69,6 +69,9 @@ final class SpotlightOverlay extends FrameLayout {
     private static final ColorStateList BUBBLE_BG = new ColorStateList(
             new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
             new int[] {0x1A000000, 0x29FFFFFF});
+    private static final ColorStateList BUBBLE_BG_LIGHT = new ColorStateList(
+            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+            new int[] {0x1A000000, 0x1A141418});
     private static final ColorStateList MIC_ACTIVE_INK = new ColorStateList(
             new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
             new int[] {BLUE, 0xFF409CFF});
@@ -164,10 +167,12 @@ final class SpotlightOverlay extends FrameLayout {
     private final ImageView barIcon;
     private final TextView queryText;
     private final LinearLayout voiceBadge;
+    private TextView voiceBadgeLabel;
     private final View[] voiceBars = new View[3];
     private final FrameLayout micBtn;
     private final ImageView micBtnIcon;
     private final FrameLayout clearBtn;
+    private final ImageView clearBtnIcon;
     private final FrameLayout resultsCard;
     private final MaxHeightScrollView resultsScroll;
     private final LinearLayout resultsList;
@@ -179,6 +184,11 @@ final class SpotlightOverlay extends FrameLayout {
     private final List<SearchItem> allItems = new ArrayList<>();
     private final List<SearchItem> quickItems = new ArrayList<>();
     private final List<SearchItem> currentResults = new ArrayList<>();
+    private final List<TextView> adaptiveResultTitles = new ArrayList<>();
+    private final List<TextView> adaptiveResultSubs = new ArrayList<>();
+    private final List<ImageView> adaptiveResultIcons = new ArrayList<>();
+    private final List<GradientDrawable> adaptiveResultBubbles = new ArrayList<>();
+    private TextView emptyResultView;
 
     private Bitmap behind;
     private ValueAnimator panelAnim;
@@ -186,6 +196,7 @@ final class SpotlightOverlay extends FrameLayout {
     private boolean open;
     private boolean voiceMode;
     private boolean symbolsMode;
+    private boolean darkText;
 
     SpotlightOverlay(Context c, Host host) {
         super(c);
@@ -246,9 +257,9 @@ final class SpotlightOverlay extends FrameLayout {
         micLp.leftMargin = Ui.dp(8);
         searchBar.addView(micBtn, micLp);
 
-        ImageView clearIcon = new ImageView(c);
-        clearIcon.setImageTintList(Glass.FG);
-        clearBtn = makeBarButton(c, clearIcon, R.drawable.ic_x, 13, this::clearQuery);
+        clearBtnIcon = new ImageView(c);
+        clearBtnIcon.setImageTintList(Glass.FG);
+        clearBtn = makeBarButton(c, clearBtnIcon, R.drawable.ic_x, 13, this::clearQuery);
         clearBtn.setVisibility(GONE);
         LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32));
         clearLp.leftMargin = Ui.dp(6);
@@ -329,6 +340,7 @@ final class SpotlightOverlay extends FrameLayout {
         label.setTextColor(0xFFD6EEFF);
         label.setIncludeFontPadding(false);
         label.setSingleLine(true);
+        voiceBadgeLabel = label;
         badge.addView(label);
         return badge;
     }
@@ -476,6 +488,7 @@ final class SpotlightOverlay extends FrameLayout {
 
         swapBehind(behind);
         applyAllGlass(behind);
+        updateAdaptiveBackdrop(behind);
         buildIndex();
         setVoiceMode(voiceMode);
         updateQueryUi();
@@ -564,6 +577,7 @@ final class SpotlightOverlay extends FrameLayout {
         stack.setScaleY(1f);
         stack.setTranslationY(0f);
         resultsList.removeAllViews();
+        clearAdaptiveResultRefs();
         allItems.clear();
         quickItems.clear();
         currentResults.clear();
@@ -587,6 +601,7 @@ final class SpotlightOverlay extends FrameLayout {
         }
         swapBehind(snapshot);
         applyAllGlass(snapshot);
+        updateAdaptiveBackdrop(snapshot);
     }
 
     void updateLiveBackdrop(Bitmap liveSnap) {
@@ -594,6 +609,71 @@ final class SpotlightOverlay extends FrameLayout {
         updateFrostLive(searchBar, liveSnap);
         updateFrostLive(resultsCard, liveSnap);
         updateFrostLive(keyboardCard, liveSnap);
+        updateAdaptiveBackdrop(liveSnap);
+    }
+
+    private void updateAdaptiveBackdrop(Bitmap snap) {
+        boolean nextDark = false;
+        if (!GlassConfig.lighterMode() && snap != null && !snap.isRecycled()) {
+            int sw = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+            int sh = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
+            if (sw > 0 && sh > 0) {
+                int regW = stack.getWidth() > 0 ? stack.getWidth() : Math.min(sw, Ui.dp(STACK_WIDTH_DP));
+                int regH = stack.getHeight() > 0 ? stack.getHeight() : Math.min(sh - Ui.dp(TOP_MARGIN_DP), Ui.dp(400));
+                int regL = stack.getWidth() > 0 ? stack.getLeft() : Math.max(0, (sw - regW) / 2);
+                int regT = stack.getHeight() > 0 ? stack.getTop() : Ui.dp(TOP_MARGIN_DP);
+                float luma = Glass.regionLuma(snap, regL, regT, regW, regH, sw, sh);
+                nextDark = Glass.isLightBackdrop(luma, darkText);
+            }
+        }
+        if (nextDark != darkText) {
+            darkText = nextDark;
+            applyAdaptiveText(darkText);
+        }
+    }
+
+    private void applyAdaptiveText(boolean dark) {
+        ColorStateList fg = dark ? Glass.FG_LIGHT_BG : Glass.FG;
+        ColorStateList subFg = dark ? Glass.SUB_LIGHT_BG : SUBTITLE_INK;
+        ColorStateList bubbleBg = dark ? BUBBLE_BG_LIGHT : BUBBLE_BG;
+        if (!voiceMode) {
+            barIcon.setImageTintList(ColorStateList.valueOf(dark ? 0xE6141418 : 0xE6FFFFFF));
+            micBtnIcon.setImageTintList(fg);
+        }
+        clearBtnIcon.setImageTintList(fg);
+        if (voiceBadgeLabel != null) {
+            voiceBadgeLabel.setTextColor(dark ? 0xFF0055CC : 0xFFD6EEFF);
+        }
+        updateQueryUi();
+        if (emptyResultView != null) {
+            emptyResultView.setTextColor(dark ? 0x99141418 : 0x8CFFFFFF);
+        }
+        for (int i = 0; i < adaptiveResultTitles.size(); i++) {
+            adaptiveResultTitles.get(i).setTextColor(fg);
+        }
+        for (int i = 0; i < adaptiveResultSubs.size(); i++) {
+            adaptiveResultSubs.get(i).setTextColor(subFg);
+        }
+        for (int i = 0; i < adaptiveResultIcons.size(); i++) {
+            adaptiveResultIcons.get(i).setImageTintList(fg);
+        }
+        for (int i = 0; i < adaptiveResultBubbles.size(); i++) {
+            adaptiveResultBubbles.get(i).setColor(bubbleBg);
+        }
+        for (int r = 0; r < keyViews.length; r++) {
+            if (keyViews[r] == null) continue;
+            for (int c = 0; c < keyViews[r].length; c++) {
+                if (keyViews[r][c] != null) keyViews[r][c].setTextColor(fg);
+            }
+        }
+    }
+
+    private void clearAdaptiveResultRefs() {
+        emptyResultView = null;
+        adaptiveResultTitles.clear();
+        adaptiveResultSubs.clear();
+        adaptiveResultIcons.clear();
+        adaptiveResultBubbles.clear();
     }
 
     private static void updateFrostLive(View v, Bitmap liveSnap) {
@@ -654,11 +734,11 @@ final class SpotlightOverlay extends FrameLayout {
         } else {
             stopVoiceAnim();
             barIcon.setImageResource(R.drawable.ic_search);
-            barIcon.setImageTintList(ColorStateList.valueOf(0xE6FFFFFF));
+            barIcon.setImageTintList(ColorStateList.valueOf(darkText ? 0xE6141418 : 0xE6FFFFFF));
             barIcon.setScaleX(1f);
             barIcon.setScaleY(1f);
             barIcon.setAlpha(1f);
-            micBtnIcon.setImageTintList(Glass.FG);
+            micBtnIcon.setImageTintList(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
             voiceBadge.setVisibility(GONE);
         }
         updateQueryUi();
@@ -723,17 +803,17 @@ final class SpotlightOverlay extends FrameLayout {
     private void updateQueryUi() {
         if (query.length() > 0) {
             queryText.setText(query.toString());
-            queryText.setTextColor(0xFFFFFFFF);
+            queryText.setTextColor(darkText ? 0xE6141418 : 0xFFFFFFFF);
             queryText.setEllipsize(TextUtils.TruncateAt.START);
             clearBtn.setVisibility(VISIBLE);
         } else if (voiceMode) {
             queryText.setText("Listening with microphone\u2026");
-            queryText.setTextColor(0xB3FFFFFF);
+            queryText.setTextColor(darkText ? 0xB3141418 : 0xB3FFFFFF);
             queryText.setEllipsize(TextUtils.TruncateAt.END);
             clearBtn.setVisibility(GONE);
         } else {
             queryText.setText("Spotlight Search");
-            queryText.setTextColor(0x8CFFFFFF);
+            queryText.setTextColor(darkText ? 0x99141418 : 0x8CFFFFFF);
             queryText.setEllipsize(TextUtils.TruncateAt.END);
             clearBtn.setVisibility(GONE);
         }
@@ -976,6 +1056,7 @@ final class SpotlightOverlay extends FrameLayout {
     private void updateResults() {
         currentResults.clear();
         resultsList.removeAllViews();
+        clearAdaptiveResultRefs();
 
         String raw = query.toString().trim();
         String q = raw.toLowerCase(Locale.ROOT);
@@ -1005,11 +1086,12 @@ final class SpotlightOverlay extends FrameLayout {
             empty.setText("No results for \"" + raw + "\"");
             empty.setTextSize(12.5f);
             empty.setTypeface(Ui.font(500));
-            empty.setTextColor(0x8CFFFFFF);
+            empty.setTextColor(darkText ? 0x99141418 : 0x8CFFFFFF);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(Ui.dp(12), Ui.dp(16), Ui.dp(12), Ui.dp(20));
             empty.setSingleLine(true);
             empty.setEllipsize(TextUtils.TruncateAt.END);
+            emptyResultView = empty;
             resultsList.addView(empty, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         } else {
@@ -1067,7 +1149,8 @@ final class SpotlightOverlay extends FrameLayout {
                     iv.setImageBitmap(item.app.art);
                 } else {
                     iv.setImageResource(item.iconRes);
-                    iv.setImageTintList(Glass.FG);
+                    iv.setImageTintList(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+                    adaptiveResultIcons.add(iv);
                 }
             }
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1078,12 +1161,14 @@ final class SpotlightOverlay extends FrameLayout {
             FrameLayout bubble = new FrameLayout(c);
             GradientDrawable bg = new GradientDrawable();
             bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(BUBBLE_BG);
+            bg.setColor(darkText ? BUBBLE_BG_LIGHT : BUBBLE_BG);
+            adaptiveResultBubbles.add(bg);
             bubble.setBackground(bg);
             bubble.setDuplicateParentStateEnabled(true);
             ImageView iv = new ImageView(c);
             iv.setImageResource(item.iconRes);
-            iv.setImageTintList(Glass.FG);
+            iv.setImageTintList(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+            adaptiveResultIcons.add(iv);
             iv.setDuplicateParentStateEnabled(true);
             bubble.addView(iv, new FrameLayout.LayoutParams(Ui.dp(13), Ui.dp(13), Gravity.CENTER));
             row.addView(bubble, new LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)));
@@ -1100,7 +1185,8 @@ final class SpotlightOverlay extends FrameLayout {
         title.setText(item.title);
         title.setTextSize(12.5f);
         title.setTypeface(Ui.font(600));
-        title.setTextColor(Glass.FG);
+        title.setTextColor(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+        adaptiveResultTitles.add(title);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setIncludeFontPadding(false);
@@ -1112,7 +1198,8 @@ final class SpotlightOverlay extends FrameLayout {
             sub.setText(item.subtitle);
             sub.setTextSize(10f);
             sub.setTypeface(Ui.font(450));
-            sub.setTextColor(SUBTITLE_INK);
+            sub.setTextColor(darkText ? Glass.SUB_LIGHT_BG : SUBTITLE_INK);
+            adaptiveResultSubs.add(sub);
             sub.setSingleLine(true);
             sub.setEllipsize(TextUtils.TruncateAt.END);
             sub.setIncludeFontPadding(false);

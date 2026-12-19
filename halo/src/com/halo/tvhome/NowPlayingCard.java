@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -29,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Now Playing card on the Top Shelf: artwork, title, progress and transport controls. */
@@ -57,6 +59,8 @@ final class NowPlayingCard extends LinearLayout {
     private final TextView source, title, subtitle, elapsed, remaining, open;
     private final Progress bar;
     private final ImageView playIcon;
+    private final List<ImageView> transportIcons = new ArrayList<>(4);
+    private boolean darkText;
     private MediaController controller;
     private android.media.session.MediaSession.Token dismissed, forced;
     private boolean sessionAvailable, dismissedWhilePlaying;
@@ -288,14 +292,35 @@ final class NowPlayingCard extends LinearLayout {
         f.setOnClickListener(click);
         ImageView i = new ImageView(c);
         i.setImageResource(icon);
-        i.setImageTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+        i.setImageTintList(ColorStateList.valueOf(darkText ? 0xE6141418 : 0xFFFFFFFF));
         i.setDuplicateParentStateEnabled(true);
+        transportIcons.add(i);
         f.addView(i, new FrameLayout.LayoutParams(Ui.dp(18), Ui.dp(18), Gravity.CENTER));
         focusScale(f, 1.12f);
         LayoutParams lp = new LayoutParams(Ui.dp(32), Ui.dp(32));
         lp.rightMargin = Ui.dp(10);
         f.setLayoutParams(lp);
         return f;
+    }
+
+    void setDarkText(boolean dark) {
+        if (dark == darkText) return;
+        darkText = dark;
+        source.setTextColor(dark ? 0xCC141418 : 0xCCFFFFFF);
+        title.setTextColor(dark ? 0xE6141418 : 0xFFFFFFFF);
+        if (dark) {
+            title.setShadowLayer(0f, 0f, 0f, 0);
+        } else {
+            title.setShadowLayer(Ui.dp(8), 0, Ui.dp(1), 0x80000000);
+        }
+        subtitle.setTextColor(dark ? 0x99141418 : 0x99FFFFFF);
+        elapsed.setTextColor(dark ? 0xCC141418 : 0xD9FFFFFF);
+        remaining.setTextColor(dark ? 0x99141418 : 0x99FFFFFF);
+        open.setTextColor(dark ? Glass.FG_DIM_LIGHT_BG : Glass.FG_DIM);
+        ColorStateList iconTint = ColorStateList.valueOf(dark ? 0xE6141418 : 0xFFFFFFFF);
+        for (int i = 0, n = transportIcons.size(); i < n; i++) {
+            transportIcons.get(i).setImageTintList(iconTint);
+        }
     }
 
     /** Up from any part of the card goes to the top-right capsule, as on tvOS. */
