@@ -2300,12 +2300,8 @@ public class HomeActivity extends Activity
             default: buildProfile(d);
         }
         setMainFocus(false);
-        // The time slides over to line up with the open panel's left edge, and back on close.
-        int sw = getResources().getDisplayMetrics().widthPixels;
-        controlBar.slideTime(true, sw - Ui.dp(28) - Ui.dp(Dropdown.CC_WIDTH));
         d.show(() -> {
             if (snapDirty) scheduleSnapRefresh();
-            controlBar.slideTime(false, 0);
             setMainFocus(true);
             if (!menu.isOpen()) anchor.requestFocus();
         });

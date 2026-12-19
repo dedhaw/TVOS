@@ -164,11 +164,15 @@ final class Dropdown extends FrameLayout {
         FrostDrawable fd = new FrostDrawable(t, snap, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), tileOptics);
         if (snap != null) fd.bakeRefractionAsync(snap, tileOptics);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] {android.R.attr.state_focused}, Glass.settingsWhitePx(r));
+        bg.addState(new int[] {}, fd);
+        bg.setEnterFadeDuration(150);
+        bg.setExitFadeDuration(150);
         Drawable oldBg = t.getBackground();
-        t.setBackground(fd);
-        if (oldBg instanceof FrostDrawable) {
-            ((FrostDrawable) oldBg).releaseRefracted();
-        }
+        t.setBackground(bg);
+        t.jumpDrawablesToCurrentState();
+        releaseFrostDrawable(oldBg);
     }
 
     private void recycleBitmap(Bitmap b) {
@@ -295,11 +299,6 @@ final class Dropdown extends FrameLayout {
         final float r = rowSpan > 1 ? Ui.dp(CC_RADIUS) : h / 2f;
         t.setTag(r);
         applyTileFrost(t, behind, r);
-        StateListDrawable fg = new StateListDrawable();
-        fg.addState(new int[] {android.R.attr.state_focused}, Glass.settingsWhitePx(r));
-        fg.setEnterFadeDuration(150);
-        fg.setExitFadeDuration(150);
-        t.setForeground(fg);
         // Explicit outline: the glass drawable has none, which would give a square shadow.
         t.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -541,13 +540,29 @@ final class Dropdown extends FrameLayout {
         ccGrid = null;
     }
 
+    private static void releaseFrostDrawable(Drawable d) {
+        if (d instanceof FrostDrawable) {
+            ((FrostDrawable) d).releaseRefracted();
+        } else if (d instanceof android.graphics.drawable.DrawableContainer) {
+            Drawable.ConstantState cs = d.getConstantState();
+            if (cs instanceof android.graphics.drawable.DrawableContainer.DrawableContainerState) {
+                Drawable[] children = ((android.graphics.drawable.DrawableContainer.DrawableContainerState) cs).getChildren();
+                if (children != null) {
+                    for (Drawable child : children) {
+                        if (child instanceof FrostDrawable) {
+                            ((FrostDrawable) child).releaseRefracted();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private static void releaseViewFrost(View v) {
         if (v == null) return;
         Drawable bg = v.getBackground();
         v.setBackground(null);
-        if (bg instanceof FrostDrawable) {
-            ((FrostDrawable) bg).releaseRefracted();
-        }
+        releaseFrostDrawable(bg);
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) {
@@ -557,8 +572,12 @@ final class Dropdown extends FrameLayout {
     }
 
     private void triggerCardGlow(View target) {
-        if (target != null && target.getBackground() instanceof FrostDrawable) {
-            ((FrostDrawable) target.getBackground()).triggerGlow(0.5f, 0.5f);
+        if (target != null) {
+            Drawable tbg = target.getBackground();
+            if (tbg instanceof StateListDrawable) tbg = tbg.getCurrent();
+            if (tbg instanceof FrostDrawable) {
+                ((FrostDrawable) tbg).triggerGlow(0.5f, 0.5f);
+            }
         }
         Drawable cardBg = card.getBackground();
         if (!(cardBg instanceof FrostDrawable)) return;
