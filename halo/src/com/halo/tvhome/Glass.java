@@ -20,6 +20,18 @@ final class Glass {
     static final ColorStateList FG_DIM = new ColorStateList(
             new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
             new int[] {0xFF000000, 0xD9FFFFFF});
+    static final ColorStateList FG_LIGHT_BG = new ColorStateList(
+            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+            new int[] {0xFF000000, 0xE6141418});
+    static final ColorStateList FG_DIM_LIGHT_BG = new ColorStateList(
+            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+            new int[] {0xFF000000, 0xBF141418});
+    static final ColorStateList SUB_DARK_BG = new ColorStateList(
+            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+            new int[] {0xB3000000, 0xCCFFFFFF});
+    static final ColorStateList SUB_LIGHT_BG = new ColorStateList(
+            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+            new int[] {0xB3000000, 0x99141418});
 
     private static GradientDrawable grad(float radiusPx, int[] colors) {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors);
@@ -260,6 +272,26 @@ final class Glass {
         }
         int n = cols * rows;
         return Color.rgb(r / n, g / n, b / n);
+    }
+
+    /** Relative perceptual luminance in [0, 1] for an RGB color. */
+    static float luma(int rgb) {
+        return (0.299f * Color.red(rgb) + 0.587f * Color.green(rgb) + 0.114f * Color.blue(rgb)) / 255f;
+    }
+
+    /** Average luminance in [0, 1] of a screen-space snapshot region; 0f if unavailable. */
+    static float regionLuma(Bitmap snap, int screenLeft, int screenTop, int width, int height,
+                            int screenW, int screenH) {
+        if (snap == null || snap.isRecycled()
+                || screenW <= 0 || screenH <= 0 || width <= 0 || height <= 0) {
+            return 0f;
+        }
+        return luma(snapshotColor(snap, screenLeft, screenTop, width, height, screenW, screenH));
+    }
+
+    /** Hysteresis threshold to avoid ink-flipping flicker across live video frames. */
+    static boolean isLightBackdrop(float luma, boolean currentlyLight) {
+        return currentlyLight ? (luma >= 0.54f) : (luma > 0.64f);
     }
 
     /** Category rail row: transparent idle, layered glass wash when active, crisp white when focused. */

@@ -21,6 +21,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Control Center panel that drops from the top-right capsule. Clear Liquid Glass surfaces, white on focus. */
 final class Dropdown extends FrameLayout {
     /**
@@ -45,6 +48,13 @@ final class Dropdown extends FrameLayout {
     private int panelColor = 0xFF161A24;
     private int panelWidthDp = WIDTH;
     private boolean isCcGrid;
+    private boolean darkText;
+    private final List<TextView> adaptiveTitles = new ArrayList<>();
+    private final List<TextView> adaptiveSubs = new ArrayList<>();
+    private final List<TextView> adaptiveStaticTitles = new ArrayList<>();
+    private final List<TextView> adaptiveStaticSubs = new ArrayList<>();
+    private final List<ImageView> adaptiveIcons = new ArrayList<>();
+    private final List<ImageView> adaptiveStaticIcons = new ArrayList<>();
 
     Dropdown(Context c) {
         super(c);
@@ -80,6 +90,7 @@ final class Dropdown extends FrameLayout {
         }
         cancelChildAnimations();
         releaseFrosts();
+        clearAdaptiveViews();
         card.removeAllViews();
         card.setAlpha(1f);
         card.setScaleX(1f);
@@ -94,6 +105,7 @@ final class Dropdown extends FrameLayout {
         }
         panelWidthDp = widthDp;
         updatePanelColor(behind, widthDp);
+        darkText = !GlassConfig.lighterMode() && Glass.isLightBackdrop(Glass.luma(panelColor), false);
         isCcGrid = false;
         applyPanelFrost(behind);
         card.setOutlineProvider(panelOutline);
@@ -112,6 +124,7 @@ final class Dropdown extends FrameLayout {
         Bitmap oldBehind = this.behind;
         this.behind = newBehind;
         updatePanelColor(newBehind, panelWidthDp);
+        updateAdaptiveState();
         if (isCcGrid && ccGrid != null) {
             for (int i = 0; i < ccGrid.getChildCount(); i++) {
                 View t = ccGrid.getChildAt(i);
@@ -131,6 +144,8 @@ final class Dropdown extends FrameLayout {
     /** Updates live glass surfaces from a caller-owned double buffer without recycling it. */
     void updateLiveBackdrop(Bitmap liveSnap) {
         if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        updatePanelColor(liveSnap, panelWidthDp);
+        updateAdaptiveState();
         if (isCcGrid && ccGrid != null) {
             for (int i = 0; i < ccGrid.getChildCount(); i++) {
                 View t = ccGrid.getChildAt(i);
@@ -235,7 +250,8 @@ final class Dropdown extends FrameLayout {
     }
 
     Dropdown section(String text) {
-        TextView t = text(9.5f, 650, 0x99FFFFFF);
+        TextView t = text(9.5f, 650, darkText ? 0x99141418 : 0x99FFFFFF);
+        adaptiveStaticSubs.add(t);
         t.setText(text.toUpperCase());
         t.setLetterSpacing(0.08f);
         t.setPadding(Ui.dp(10), Ui.dp(GAP), 0, Ui.dp(GAP / 2f + 2));
@@ -280,12 +296,14 @@ final class Dropdown extends FrameLayout {
             Glass.lift(t, 1f);
             ImageView iv = new ImageView(getContext());
             iv.setImageResource(icons[i]);
-            iv.setImageTintList(Glass.FG);
+            iv.setImageTintList(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+            adaptiveIcons.add(iv);
             iv.setDuplicateParentStateEnabled(true);
             t.addView(iv, new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18)));
             if (labels[i] != null) {
                 TextView l = text(10.5f, 600, 0);
-                l.setTextColor(Glass.FG);
+                l.setTextColor(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+                adaptiveTitles.add(l);
                 l.setDuplicateParentStateEnabled(true);
                 l.setText(labels[i]);
                 l.setGravity(Gravity.CENTER);
@@ -372,9 +390,12 @@ final class Dropdown extends FrameLayout {
         LinearLayout t = (LinearLayout) ccTile(row, col, 2, 2, click);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setGravity(Gravity.CENTER);
-        t.addView(ccIcon(icon, 38, Glass.FG));
+        ImageView iv = ccIcon(icon, 38, darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+        adaptiveIcons.add(iv);
+        t.addView(iv);
         TextView l = text(11, 640, 0);
-        l.setTextColor(Glass.FG);
+        l.setTextColor(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+        adaptiveTitles.add(l);
         l.setDuplicateParentStateEnabled(true);
         l.setText(label);
         l.setGravity(Gravity.CENTER);
@@ -388,11 +409,14 @@ final class Dropdown extends FrameLayout {
         LinearLayout t = (LinearLayout) ccTile(row, col, 1, 2, click);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(Ui.dp(14), 0, Ui.dp(10), 0);
-        // White icons turn dark on the white focused tile; coloured ones keep their colour.
-        int focusedTint = iconTint == 0xFFFFFFFF ? 0xFF000000 : iconTint;
-        t.addView(ccIcon(icon, 20, new ColorStateList(
-                new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {focusedTint, iconTint})));
+        // Monochrome icons adapt to light/dark glass; coloured ones keep their colour.
+        if (iconTint == 0xFFFFFFFF) {
+            ImageView iv = ccIcon(icon, 20, darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+            adaptiveIcons.add(iv);
+            t.addView(iv);
+        } else {
+            t.addView(ccIcon(icon, 20, ColorStateList.valueOf(iconTint)));
+        }
         LinearLayout col2 = new LinearLayout(getContext());
         col2.setOrientation(LinearLayout.VERTICAL);
         col2.setDuplicateParentStateEnabled(true);
@@ -400,7 +424,8 @@ final class Dropdown extends FrameLayout {
         cl.leftMargin = Ui.dp(9);
         t.addView(col2, cl);
         TextView a = text(11, 640, 0);
-        a.setTextColor(Glass.FG);
+        a.setTextColor(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+        adaptiveTitles.add(a);
         a.setDuplicateParentStateEnabled(true);
         a.setText(title);
         if (status == null) {  // title-only tiles wrap to two lines, like "Do Not / Disturb"
@@ -410,9 +435,8 @@ final class Dropdown extends FrameLayout {
         col2.addView(a);
         if (status == null) return a;
         TextView b = text(9.5f, 500, 0);
-        b.setTextColor(new ColorStateList(
-                new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {0xB3000000, 0xCCFFFFFF}));
+        b.setTextColor(darkText ? Glass.SUB_LIGHT_BG : Glass.SUB_DARK_BG);
+        adaptiveSubs.add(b);
         b.setDuplicateParentStateEnabled(true);
         b.setText(status);
         b.setPadding(0, Ui.dp(2), 0, 0);
@@ -424,7 +448,9 @@ final class Dropdown extends FrameLayout {
     Dropdown ccSmall(int row, int col, int icon, Runnable click) {
         LinearLayout t = (LinearLayout) ccTile(row, col, 1, 1, click);
         t.setGravity(Gravity.CENTER);
-        t.addView(ccIcon(icon, 19, Glass.FG));
+        ImageView iv = ccIcon(icon, 19, darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+        adaptiveIcons.add(iv);
+        t.addView(iv);
         return this;
     }
 
@@ -558,6 +584,7 @@ final class Dropdown extends FrameLayout {
         card.setScaleY(1f);
         card.setTranslationY(0f);
         releaseFrosts();
+        clearAdaptiveViews();
         card.removeAllViews();
         recycleBitmap(oldBehind);
     }
@@ -684,9 +711,14 @@ final class Dropdown extends FrameLayout {
         }
         ImageView iv = new ImageView(c);
         iv.setImageResource(icon);
-        iv.setImageTintList(focusable ? new ColorStateList(
-                new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {0xFF0A84FF, 0xFF64B5FF}) : ColorStateList.valueOf(0xFFFFFFFF));
+        if (focusable) {
+            iv.setImageTintList(new ColorStateList(
+                    new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+                    new int[] {0xFF0A84FF, 0xFF64B5FF}));
+        } else {
+            iv.setImageTintList(ColorStateList.valueOf(darkText ? 0xE6141418 : 0xFFFFFFFF));
+            adaptiveStaticIcons.add(iv);
+        }
         iv.setDuplicateParentStateEnabled(true);
         r.addView(iv, new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18)));
         LinearLayout col = new LinearLayout(c);
@@ -696,23 +728,77 @@ final class Dropdown extends FrameLayout {
         cl.leftMargin = Ui.dp(12);
         r.addView(col, cl);
         TextView t = text(focusable ? 11 : 12.5f, 640, 0);
-        t.setTextColor(focusable ? Glass.FG : Glass.ON_GLASS);
+        if (focusable) {
+            t.setTextColor(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
+            adaptiveTitles.add(t);
+        } else {
+            t.setTextColor(darkText ? 0xE6141418 : 0xFFFFFFFF);
+            adaptiveStaticTitles.add(t);
+        }
         t.setDuplicateParentStateEnabled(true);
         t.setText(title);
         col.addView(t);
         if (!TextUtils.isEmpty(subtitle)) {
             TextView s = text(9.5f, 500, 0);
-            s.setTextColor(focusable
-                    ? new ColorStateList(
-                            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                            new int[] {0xB3000000, 0xCCFFFFFF})
-                    : ColorStateList.valueOf(0x99FFFFFF));
+            if (focusable) {
+                s.setTextColor(darkText ? Glass.SUB_LIGHT_BG : Glass.SUB_DARK_BG);
+                adaptiveSubs.add(s);
+            } else {
+                s.setTextColor(darkText ? 0x99141418 : 0x99FFFFFF);
+                adaptiveStaticSubs.add(s);
+            }
             s.setDuplicateParentStateEnabled(true);
             s.setText(subtitle);
             s.setPadding(0, Ui.dp(1.5f), 0, 0);
             col.addView(s);
         }
         return r;
+    }
+
+    private void clearAdaptiveViews() {
+        adaptiveTitles.clear();
+        adaptiveSubs.clear();
+        adaptiveStaticTitles.clear();
+        adaptiveStaticSubs.clear();
+        adaptiveIcons.clear();
+        adaptiveStaticIcons.clear();
+    }
+
+    private void updateAdaptiveState() {
+        boolean nextDark = !GlassConfig.lighterMode()
+                && Glass.isLightBackdrop(Glass.luma(panelColor), darkText);
+        if (nextDark != darkText) {
+            darkText = nextDark;
+            applyAdaptiveText(darkText);
+        }
+    }
+
+    private void applyAdaptiveText(boolean dark) {
+        ColorStateList titleFg = dark ? Glass.FG_LIGHT_BG : Glass.FG;
+        ColorStateList subFg = dark ? Glass.SUB_LIGHT_BG : Glass.SUB_DARK_BG;
+        int staticTitle = dark ? 0xE6141418 : 0xFFFFFFFF;
+        int staticSub = dark ? 0x99141418 : 0x99FFFFFF;
+        for (int i = 0; i < adaptiveTitles.size(); i++) {
+            adaptiveTitles.get(i).setTextColor(titleFg);
+        }
+        for (int i = 0; i < adaptiveSubs.size(); i++) {
+            adaptiveSubs.get(i).setTextColor(subFg);
+        }
+        for (int i = 0; i < adaptiveStaticTitles.size(); i++) {
+            adaptiveStaticTitles.get(i).setTextColor(staticTitle);
+        }
+        for (int i = 0; i < adaptiveStaticSubs.size(); i++) {
+            adaptiveStaticSubs.get(i).setTextColor(staticSub);
+        }
+        for (int i = 0; i < adaptiveIcons.size(); i++) {
+            adaptiveIcons.get(i).setImageTintList(titleFg);
+        }
+        if (!adaptiveStaticIcons.isEmpty()) {
+            ColorStateList staticIconTint = ColorStateList.valueOf(staticTitle);
+            for (int i = 0; i < adaptiveStaticIcons.size(); i++) {
+                adaptiveStaticIcons.get(i).setImageTintList(staticIconTint);
+            }
+        }
     }
 
     private TextView text(float sp, int weight, int color) {
