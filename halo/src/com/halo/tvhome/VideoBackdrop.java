@@ -29,6 +29,10 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
         return t;
     });
 
+    interface Listener {
+        void onVideoRendering(boolean rendering);
+    }
+
     private File file;
     private boolean wanted;
     private MediaPlayer player;
@@ -36,12 +40,22 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
     private int position;
     private int videoW, videoH;
     private int openGen;
+    private Listener listener;
+    private boolean rendering;
 
     VideoBackdrop(Context c) {
         super(c);
         setOpaque(false);
         setAlpha(0f);
         setSurfaceTextureListener(this);
+    }
+
+    void setListener(Listener l) {
+        this.listener = l;
+    }
+
+    boolean isRendering() {
+        return rendering;
     }
 
     /** Starts or resumes playing {@code f} while Home is in front; {@code null} stops and resets. */
@@ -104,6 +118,8 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
             p.setOnInfoListener((mp, what, extra) -> {
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && mp == player && wanted) {
                     animate().alpha(1f).setDuration(FADE_IN_MS).start();
+                    rendering = true;
+                    if (listener != null) listener.onVideoRendering(true);
                 }
                 return false;
             });
@@ -130,8 +146,11 @@ final class VideoBackdrop extends TextureView implements TextureView.SurfaceText
         openGen++;
         animate().cancel();
         setAlpha(0f);
+        boolean wasRendering = rendering;
+        rendering = false;
         final MediaPlayer p = player;
         player = null;
+        if (wasRendering && listener != null) listener.onVideoRendering(false);
         if (p == null) return;
         try {
             if (p.isPlaying()) position = p.getCurrentPosition();

@@ -54,6 +54,8 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
 
     private BitmapShader shader;
     private Bitmap frostBmp;
+    private float frostScaleX = 1f, frostScaleY = 1f;
+    private boolean scaledLiveFrost;
     private BitmapShader refractedShader;
     private Bitmap refractedBmp;
     private int bakedW, bakedH;
@@ -101,8 +103,32 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
     }
 
     void setFrost(Bitmap b) {
+        frostScaleX = 1f;
+        frostScaleY = 1f;
+        scaledLiveFrost = false;
         frostBmp = b;
         shader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        frost.setShader(shader);
+        invalidate();
+    }
+
+    /** Sets a scaled live-sampled frost bitmap covering {@code screenW x screenH}. */
+    void setLiveFrost(Bitmap b, int screenW, int screenH) {
+        frostBmp = b;
+        if (b == null || b.isRecycled() || screenW <= 0 || screenH <= 0
+                || b.getWidth() <= 0 || b.getHeight() <= 0) {
+            scaledLiveFrost = false;
+            frostScaleX = 1f;
+            frostScaleY = 1f;
+            shader = null;
+            frost.setShader(null);
+            invalidate();
+            return;
+        }
+        frostScaleX = screenW / (float) b.getWidth();
+        frostScaleY = screenH / (float) b.getHeight();
+        scaledLiveFrost = true;
+        shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         frost.setShader(shader);
         invalidate();
     }
@@ -404,7 +430,8 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
         r.set(0, 0, w, h);
         // Refracted backdrop: drawn at rest, not scrolling, when refraction is enabled and the
         // baked lens still matches this view's current geometry.
-        boolean useRefracted = !liveVideo && refractedShader != null && refractedBmp != null
+        boolean useRefracted = !liveVideo && !scaledLiveFrost
+                && refractedShader != null && refractedBmp != null
                 && !refractedBmp.isRecycled() && !scrolling && GlassConfig.refract()
                 && !GlassConfig.lighterMode() && bakedW > 0 && bakedH > 0
                 && w == bakedW && h == bakedH && Math.abs(radius - bakedRadius) <= 0.75f;
@@ -417,9 +444,14 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
             return;
         }
 
-        if (!liveVideo && shader != null && frostBmp != null && !frostBmp.isRecycled()) {
+        if ((!liveVideo || scaledLiveFrost) && shader != null && frostBmp != null && !frostBmp.isRecycled()) {
             getLocationOnScreen(loc);
-            m.setTranslate(-loc[0], -loc[1]);
+            if (scaledLiveFrost) {
+                m.setScale(frostScaleX, frostScaleY);
+                m.postTranslate(-loc[0], -loc[1]);
+            } else {
+                m.setTranslate(-loc[0], -loc[1]);
+            }
             shader.setLocalMatrix(m);
             c.drawRoundRect(r, radius, radius, frost);
         }

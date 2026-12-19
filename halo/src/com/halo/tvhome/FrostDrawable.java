@@ -210,8 +210,8 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private final Paint aimedRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    private final BitmapShader shader;
-    private final Bitmap frostBmp;
+    private BitmapShader shader;
+    private Bitmap frostBmp;
     private Bitmap refractedBmp;
     private float bakedAspect;
     private int bakedW, bakedH, bakedLeft, bakedTop;
@@ -226,7 +226,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private Shader aimedRimShader;
     private RadialGradient glowShader;
 
-    private final float scale;
+    private float scale;
     private final float radius;
     private final int washTop, washBottom;
     private int rimColor;
@@ -368,6 +368,32 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         refracted.setAlpha(alpha);
         invalidateSelf();
         if (prev != b) recycleSafely(prev);
+    }
+
+    /** Updates the live-sampled frost snapshot, cancelling any pending or baked static lens. */
+    void updateLiveSnapshot(Bitmap snapshot) {
+        if (released || snapshot == null || snapshot.isRecycled()) return;
+        bakeGen++;
+        pendingSnap = null;
+        pendingOptics = null;
+        pendingSnapHash = 0L;
+        pendingW = pendingH = 0;
+        if (refractedBmp != null || refractedShader != null) {
+            final Bitmap prev = refractedBmp;
+            refractedBmp = null;
+            bakedAspect = 0f;
+            bakedW = bakedH = 0;
+            bakedRadius = 0f;
+            refractedShader = null;
+            refracted.setShader(null);
+            recycleSafely(prev);
+        }
+        this.frostBmp = snapshot;
+        this.shader = new BitmapShader(snapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        this.frost.setShader(shader);
+        int sw = host.getResources().getDisplayMetrics().widthPixels;
+        this.scale = sw > 0 && snapshot.getWidth() > 0 ? sw / (float) snapshot.getWidth() : 1f;
+        invalidateSelf();
     }
 
     /** Marks this drawable released, cancels any active glow animation, and recycles held bitmaps. */
