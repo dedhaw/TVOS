@@ -8,20 +8,70 @@ import android.media.MediaMetadataRetriever;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
-/** Local wallpapers and artwork copied into Android/data/com.halo.tvhome/files/wallpapers/ and files/art/. */
+/**
+ * Local wallpapers and artwork copied into Android/data/com.halo.tvhome/files/wallpapers/.
+ * Files live in per-category subfolders (e.g. files/wallpapers/space/Earthrise.jpg) so the
+ * picker can group them; a flat file (no subfolder) is treated as "other".
+ */
 final class Scenery {
     static final String DEFAULT_WALLPAPER = "";
     private static final int W = 1920, H = 1080;
 
+    /** Display order for the picker; anything not in this list is grouped under "Other". */
+    static final String[] CATEGORY_ORDER = {"modern", "aerial", "art", "nature", "space", "other"};
+
+    static String categoryOf(File f) {
+        File parent = f.getParentFile();
+        if (parent == null) return "other";
+        String dirName = parent.getName();
+        if ("wallpapers".equals(dirName)) return "other";
+        if ("art".equals(dirName)) return "art";
+        for (String c : CATEGORY_ORDER) if (c.equalsIgnoreCase(dirName)) return c;
+        return "other";
+    }
+
+    static String categoryLabel(String category) {
+        switch (category) {
+            case "modern": return "Modern";
+            case "aerial": return "Aerial";
+            case "art": return "Art";
+            case "nature": return "Nature";
+            case "space": return "Space";
+            default: return "Other";
+        }
+    }
+
     static List<String> all(Context c) {
         List<String> out = new ArrayList<>();
-        if (c == null) return out;
-        for (File f : photos(c)) out.add("Photo: " + f.getName());
-        for (File f : videos(c)) out.add("Video: " + f.getName());
+        for (Map.Entry<String, List<String>> e : grouped(c).entrySet()) {
+            for (String n : e.getValue()) out.add(n);
+        }
         return out;
+    }
+
+    /** Category -> names, grouped in CATEGORY_ORDER with "other" last. */
+    static Map<String, List<String>> grouped(Context c) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        if (c == null) return out;
+        for (String cat : CATEGORY_ORDER) out.put(cat, new ArrayList<>());
+        for (File f : files(c, "jpg", "jpeg", "png", "webp")) {
+            out.get(categoryOf(f)).add("Photo: " + f.getName());
+        }
+        for (File f : files(c, "mp4", "mov")) {
+            out.get(categoryOf(f)).add("Video: " + f.getName());
+        }
+        // Keep only non-empty categories, in display order.
+        Map<String, List<String>> filtered = new LinkedHashMap<>();
+        for (String cat : CATEGORY_ORDER) {
+            List<String> names = out.get(cat);
+            if (names != null && !names.isEmpty()) filtered.put(cat, names);
+        }
+        return filtered;
     }
 
     static String resolveName(Context c, String name) {
@@ -159,34 +209,58 @@ final class Scenery {
         }
     }
 
+    /** Resolves a filename from files/wallpapers/ (or files/art/ for legacy files). */
     private static File resolve(Context c, String fileName) {
         if (c == null || fileName == null || fileName.isEmpty()) return null;
-        for (String sub : new String[] {"wallpapers", "art"}) {
-            File dir = c.getExternalFilesDir(sub);
-            if (dir == null) continue;
-            File f = new File(dir, fileName);
+        File wallpapers = c.getExternalFilesDir("wallpapers");
+        if (wallpapers != null && wallpapers.isDirectory()) {
+            File f = new File(wallpapers, fileName);
+            if (f.isFile() && f.canRead()) return f;
+            File[] subdirs = wallpapers.listFiles(File::isDirectory);
+            if (subdirs != null) {
+                for (File sub : subdirs) {
+                    f = new File(sub, fileName);
+                    if (f.isFile() && f.canRead()) return f;
+                }
+            }
+        }
+        File art = c.getExternalFilesDir("art");
+        if (art != null) {
+            File f = new File(art, fileName);
             if (f.isFile() && f.canRead()) return f;
         }
         return null;
     }
 
+    /** Lists files from files/wallpapers/ and its category subfolders (and files/art/). */
     private static File[] files(Context c, String... exts) {
         if (c == null) return new File[0];
         List<File> out = new ArrayList<>();
-        for (String sub : new String[] {"wallpapers", "art"}) {
-            File dir = c.getExternalFilesDir(sub);
-            if (dir == null) continue;
-            File[] fs = dir.listFiles(f -> {
-                if (!f.isFile()) return false;
-                String n = f.getName().toLowerCase(Locale.ROOT);
-                for (String ext : exts) if (n.endsWith("." + ext)) return true;
-                return false;
-            });
-            if (fs == null) continue;
-            Collections.addAll(out, fs);
+        File wallpapers = c.getExternalFilesDir("wallpapers");
+        if (wallpapers != null && wallpapers.isDirectory()) {
+            collect(wallpapers, exts, out);
+            File[] subdirs = wallpapers.listFiles(File::isDirectory);
+            if (subdirs != null) {
+                for (File sub : subdirs) collect(sub, exts, out);
+            }
+        }
+        File art = c.getExternalFilesDir("art");
+        if (art != null && art.isDirectory()) {
+            collect(art, exts, out);
         }
         Collections.sort(out, (a, b) -> a.getName().compareTo(b.getName()));
         return out.toArray(new File[0]);
+    }
+
+    private static void collect(File dir, String[] exts, List<File> out) {
+        File[] fs = dir.listFiles(f -> {
+            if (!f.isFile()) return false;
+            String n = f.getName().toLowerCase(Locale.ROOT);
+            for (String ext : exts) if (n.endsWith("." + ext)) return true;
+            return false;
+        });
+        if (fs == null) return;
+        Collections.addAll(out, fs);
     }
 
     private static Bitmap photo(Context c, String file) {

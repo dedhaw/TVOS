@@ -191,7 +191,7 @@ final class ControlBar extends LinearLayout {
         darkText = dark;
         time.setTextColor(dark ? 0xE6141418 : 0xF2FFFFFF);
         ColorStateList iconTint = dark ? Glass.FG_DIM_LIGHT_BG : Glass.FG_DIM;
-        int[] indices = {AUDIO, HEADPHONES, INPUTS, HOME, CONTROLS};
+        int[] indices = {AUDIO, HEADPHONES, CONTROLS};
         for (int b : indices) {
             if (buttons[b] instanceof ViewGroup) {
                 ViewGroup vg = (ViewGroup) buttons[b];
