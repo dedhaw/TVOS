@@ -1,3 +1,6 @@
+<!-- ox:prime-check -->
+Run `ox agent prime` at session start to load SageOx team context — it's fine to read the user's request first.
+
 # AGENTS.md
 
 Instructions for coding agents working on this fork (`dedhaw/TVOS`) of **Halo Home** — an Apple tvOS-inspired home screen ported to **Fire OS 7 (Android 9, SDK 28)** and Android TV / Google TV.
@@ -100,3 +103,21 @@ Default to **fleets of smaller, cheaper agents running in parallel** (`run_workf
    - Main agent fixes any review findings and rebuilds before touching the TV.
 4. **Wave 3 — Live TV deployment (strictly serialized):**
    - Live ADB steps (`make deploy`, `make screenshot`, `logcat` checks, wallpaper pushes) MUST run sequentially against the single television — never parallelize ADB writes or reboots.
+
+<!-- ox:murmur -->
+## Share What You're Working On
+
+When starting significant work or making architectural decisions:
+
+    ox murmur --topic=wip "what you're building, which files"
+
+Murmurs are lightweight, ephemeral coordination signals. Your teammates'
+murmurs appear as whispers in your context — read them to avoid conflicts.
+
+`ox murmur` writes the note to your Ledger or Team Context checkout, which the
+daemon commits and syncs — it never touches your project's files or git history.
+That is what makes it safe to run from a plan-mode session, which is when
+teammates most need to know what you are about to touch.
+<!-- /ox:murmur -->
+
+<!-- ox:prime --> Run SageOx `ox agent prime` on session start, after compaction, or clear. (DO NOT REMOVE)
