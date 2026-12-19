@@ -20,8 +20,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.util.List;
-
 /**
  * Apple TV app sidebar, measured from tvOS and scaled to this 960x540dp screen: a 169dp light
  * frosted panel (a real blur of what is behind it under a pale tint), 39dp rows with 24dp icon
@@ -29,7 +27,7 @@ import java.util.List;
  */
 final class Sidebar extends FrameLayout {
     static final int MARGIN = 18, WIDTH = 178, RADIUS = 24;
-    private static final int ROW_H = 35, ROW_GAP = 4, INSET = 6, ROW_PAD = 7, AVATAR = 26;
+    private static final int ROW_H = 35, ROW_GAP = 4, INSET = 6, ROW_PAD = 7;
     /** Highlight corners stay concentric with the panel: panel radius minus the inset. */
     private static final float HIGHLIGHT_RADIUS = RADIUS - INSET - 3;
     private static final ColorStateList LABEL = states(0xFF000000, 0xD93A3A3C);
@@ -38,16 +36,20 @@ final class Sidebar extends FrameLayout {
 
     interface Host {
         void onSidebarClosed();
-        void showHomeScreenSettings();
-        void openAppStore();
-        void launchApp(AppEntry e);
+        void openSpotlight(boolean voiceMode);
+        void openInputs();
+        void openHomeSettings();
+        void openWallpaperPicker();
+        void openRotation();
+        void openHiddenApps();
+        void resetLayout();
     }
 
     private final Host host;
     private final LinearLayout list;
     private final FrameLayout panel;
     private final ScrollView scroller;
-    private View homeRow;
+    private View firstRow;
     private Bitmap behind;
     private ValueAnimator panelAnim;
     private boolean open;
@@ -78,9 +80,7 @@ final class Sidebar extends FrameLayout {
         sv.setVerticalScrollBarEnabled(false);
         sv.setClipToPadding(false);
         sv.setClipChildren(false);
-        // The avatar sits as far from the panel's top edge as from its left edge (inset + row
-        // padding), the way tvOS aligns the profile with the row icons below it.
-        sv.setPadding(Ui.dp(INSET), Ui.dp(INSET + ROW_PAD), Ui.dp(INSET), Ui.dp(14));
+        sv.setPadding(Ui.dp(INSET), Ui.dp(INSET + 4), Ui.dp(INSET), Ui.dp(14));
         panel.addView(sv, new LayoutParams(-1, -1));
         list = new LinearLayout(c);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -119,7 +119,7 @@ final class Sidebar extends FrameLayout {
     }
 
     /** @param behind a small, already blurred snapshot of the whole screen, or null. */
-    void open(String name, CharSequence clock, List<AppEntry> apps, Bitmap behind) {
+    void open(String name, CharSequence clock, Bitmap behind) {
         if (panelAnim != null) {
             panelAnim.cancel();
             panelAnim = null;
@@ -129,47 +129,23 @@ final class Sidebar extends FrameLayout {
         setBackdrop(behind);
         list.removeAllViews();
 
-        LinearLayout head = new LinearLayout(c);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(Ui.dp(ROW_PAD), 0, Ui.dp(10), 0);
-        TextView av = text(11, 600);
-        av.setTextColor(0xFFFFFFFF);
-        av.setGravity(Gravity.CENTER);
-        if (!Profile.hasPhoto(c)) av.setText(name.substring(0, 1).toUpperCase());
-        av.setBackground(Profile.avatar(c));
-        head.addView(av, new LinearLayout.LayoutParams(Ui.dp(AVATAR), Ui.dp(AVATAR)));
-        TextView nm = text(12, 640);
-        nm.setTextColor(0xE6303033);
-        nm.setText(name.split(" ")[0]);
-        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(0, -2, 1f);
-        nl.leftMargin = Ui.dp(10);
-        head.addView(nm, nl);
-        list.addView(head, new LinearLayout.LayoutParams(-1, Ui.dp(AVATAR)));
-        spacer(24);
-
-        row(R.drawable.ic_search, "Search", () -> { close(); Actions.search(c); });
-        homeRow = row(R.drawable.ic_home, "Home", this::close);
-        row(R.drawable.ic_store, "App Store", () -> { close(); host.openAppStore(); });
-        row(R.drawable.ic_tv, "TV Inputs", () -> { close(); Actions.inputs(c); });
+        firstRow = row(R.drawable.ic_search, "Search", () -> { close(); host.openSpotlight(false); });
+        row(R.drawable.ic_tv, "TV Inputs", () -> { close(); host.openInputs(); });
         row(R.drawable.ic_photo, "Art Mode", () -> { close(); Actions.start(c, new android.content.Intent(c, ArtModeActivity.class)); });
-        row(R.drawable.ic_wifi, "Network", () -> { close(); Actions.wifi(c); });
-        row(R.drawable.ic_bluetooth, "Remotes", () -> { close(); Actions.bluetooth(c); });
-        row(R.drawable.ic_grid, "Apps", () -> { close(); Actions.apps(c); });
-        row(R.drawable.ic_tv, "Display & Sound", () -> { close(); Actions.display(c); });
-        row(R.drawable.ic_moon, "Screensaver", () -> { close(); Actions.screensaverSettings(c); });
-        row(R.drawable.ic_grid, "Home Screen", () -> { close(); host.showHomeScreenSettings(); });
-        row(R.drawable.ic_gear, "Settings", () -> { close(); Actions.settings(c); });
 
-        TextView sec = text(12, 640);
+        TextView sec = text(11, 640);
         sec.setTextColor(0x80303033);
-        sec.setText("Channels & Apps");
-        sec.setPadding(Ui.dp(INSET + 1), Ui.dp(18), 0, Ui.dp(8));
+        sec.setText("Settings & Preferences");
+        sec.setPadding(Ui.dp(ROW_PAD), Ui.dp(14), 0, Ui.dp(6));
         list.addView(sec);
-        int n = Math.min(apps.size(), 6);
-        for (int i = 0; i < n; i++) {
-            AppEntry e = apps.get(i);
-            appRow(e, () -> { close(); host.launchApp(e); });
-        }
+
+        row(R.drawable.ic_sparkles, "Home Settings", () -> { close(); host.openHomeSettings(); });
+        row(R.drawable.ic_brush, "Wallpaper", () -> { close(); host.openWallpaperPicker(); });
+        row(R.drawable.ic_rotate, "Rotate Wallpapers", () -> { close(); host.openRotation(); });
+        row(R.drawable.ic_hide, "Hidden Apps", () -> { close(); host.openHiddenApps(); });
+        row(R.drawable.ic_home, "Reset Layout", () -> { close(); host.resetLayout(); });
+        row(R.drawable.ic_access, "Accessibility", () -> { close(); Actions.accessibility(c); });
+        row(R.drawable.ic_gear, "Device Settings", () -> { close(); Actions.settings(c); });
 
         scroller.scrollTo(0, 0);
         setVisibility(VISIBLE);
@@ -192,7 +168,7 @@ final class Sidebar extends FrameLayout {
             }
         });
         openAnim.start();
-        homeRow.requestFocus();
+        firstRow.requestFocus();
     }
 
     /** Light vibrant material over a live blur of what is behind the panel. */
@@ -278,7 +254,7 @@ final class Sidebar extends FrameLayout {
         panel.setAlpha(1f);
         panel.setTranslationX(0f);
         list.removeAllViews();
-        homeRow = null;
+        firstRow = null;
         releasePanelFrost();
         releaseBehind(true);
     }
@@ -343,27 +319,6 @@ final class Sidebar extends FrameLayout {
         r.addView(bubble, new LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)));
         finish(r, label, click);
         return r;
-    }
-
-    private void appRow(AppEntry e, Runnable click) {
-        Context c = getContext();
-        LinearLayout r = base();
-        ImageView iv = new ImageView(c);
-        try {
-            iv.setImageDrawable(c.getPackageManager().getApplicationIcon(e.pkg));
-        } catch (Exception ex) {
-            iv.setImageBitmap(e.art);
-        }
-        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        iv.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, Outline o) {
-                o.setOval(0, 0, v.getWidth(), v.getHeight());
-            }
-        });
-        iv.setClipToOutline(true);
-        r.addView(iv, new LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)));
-        finish(r, e.label, click);
     }
 
     private LinearLayout base() {

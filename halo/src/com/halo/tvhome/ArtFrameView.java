@@ -20,8 +20,8 @@ import java.util.List;
 
 /**
  * Frame TV-style Art Mode: a painting hung on a softly lit gallery wall, inside a thin black
- * frame with a wide off-white mat. Pictures come from files/art/ (or the wallpapers if that is
- * empty) and change every few minutes with a slow crossfade.
+ * frame with a wide off-white mat. Pictures come from files/art/ and files/wallpapers/ (the
+ * same collection as the wallpaper picker) and change every few minutes with a slow crossfade.
  */
 final class ArtFrameView extends FrameLayout {
     private static final long CHANGE_MS = 3 * 60 * 1000;
@@ -78,7 +78,8 @@ final class ArtFrameView extends FrameLayout {
     void start() {
         files.clear();
         files.addAll(list(getContext().getExternalFilesDir("art")));
-        if (files.isEmpty()) files.addAll(list(getContext().getExternalFilesDir("wallpapers")));
+        files.addAll(list(getContext().getExternalFilesDir("wallpapers")));
+        java.util.Collections.sort(files);
         if (files.isEmpty()) {
             caption.setText("Add pictures to Art Mode with the art script on your Mac");
             caption.setAlpha(1f);
@@ -192,7 +193,7 @@ final class ArtFrameView extends FrameLayout {
         BitmapFactory.decodeFile(f.getPath(), o);
         if (o.outWidth <= 0) return null;
         int sample = 1;
-        while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 1400) sample *= 2;
+        while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 1920) sample *= 2;
         o = new BitmapFactory.Options();
         o.inSampleSize = sample;
         return BitmapFactory.decodeFile(f.getPath(), o);

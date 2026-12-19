@@ -8,6 +8,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -19,6 +20,7 @@ import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -107,6 +109,7 @@ final class Dropdown extends FrameLayout {
         updatePanelColor(behind, widthDp);
         darkText = !GlassConfig.lighterMode() && Glass.isLightBackdrop(Glass.luma(panelColor), false);
         isCcGrid = false;
+        ccHint = null;
         applyPanelFrost(behind);
         card.setOutlineProvider(panelOutline);
         card.setElevation(Ui.dp(20));
@@ -237,6 +240,10 @@ final class Dropdown extends FrameLayout {
         }
     }
 
+    int panelColor() {
+        return panelColor;
+    }
+
     Dropdown header(int icon, CharSequence title, CharSequence subtitle) {
         LinearLayout h = line(icon, title, subtitle, false);
         h.setPadding(Ui.dp(10), Ui.dp(2), Ui.dp(10), Ui.dp(8));
@@ -263,12 +270,80 @@ final class Dropdown extends FrameLayout {
         LinearLayout r = line(icon, title, subtitle, true);
         r.setOnClickListener(v -> {
             triggerCardGlow(v);
-            click.run();
+            if (click != null) click.run();
         });
         // Every row is the same height, one line or two, so the list reads as an even stack.
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(ROW_H));
         lp.bottomMargin = Ui.dp(GAP);
         card.addView(r, lp);
+        return this;
+    }
+
+    Dropdown rowBadge(int icon, CharSequence title, CharSequence subtitle, String badge, boolean active,
+                      Runnable click) {
+        LinearLayout r = line(icon, title, subtitle, true);
+        if (!TextUtils.isEmpty(badge)) {
+            TextView b = text(9.5f, 620, 0);
+            b.setText(badge);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(Ui.dp(8), Ui.dp(2.5f), Ui.dp(8), Ui.dp(2.5f));
+            b.setDuplicateParentStateEnabled(true);
+            b.setTextColor(new ColorStateList(
+                    new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+                    active ? new int[] {0xFFFFFFFF, 0xFF0A84FF} : new int[] {0xB3000000, 0x99FFFFFF}));
+            GradientDrawable focusedBg = new GradientDrawable();
+            focusedBg.setCornerRadius(Ui.dp(99));
+            focusedBg.setColor(active ? 0xFF0A84FF : 0x16000000);
+            GradientDrawable idleBg = new GradientDrawable();
+            idleBg.setCornerRadius(Ui.dp(99));
+            idleBg.setColor(active ? 0x260A84FF : 0x1AFFFFFF);
+            StateListDrawable pillBg = new StateListDrawable();
+            pillBg.addState(new int[] {android.R.attr.state_focused}, focusedBg);
+            pillBg.addState(new int[] {}, idleBg);
+            b.setBackground(pillBg);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            blp.leftMargin = Ui.dp(8);
+            r.addView(b, blp);
+        }
+        r.setOnClickListener(v -> {
+            triggerCardGlow(v);
+            if (click != null) click.run();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(ROW_H));
+        lp.bottomMargin = Ui.dp(GAP);
+        card.addView(r, lp);
+        return this;
+    }
+
+    Dropdown addCustom(View v, int heightDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                -1, heightDp > 0 ? Ui.dp(heightDp) : LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Ui.dp(GAP);
+        card.addView(v, lp);
+        return this;
+    }
+
+    Dropdown addScrollable(View inner, int maxHeightDp) {
+        final int maxPx = Ui.dp(maxHeightDp);
+        ScrollView sv = new ScrollView(getContext()) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int mode = MeasureSpec.getMode(heightMeasureSpec);
+                int size = MeasureSpec.getSize(heightMeasureSpec);
+                int capped = (mode == MeasureSpec.UNSPECIFIED) ? maxPx : Math.min(size, maxPx);
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST));
+            }
+        };
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setVerticalFadingEdgeEnabled(true);
+        sv.setFadingEdgeLength(Ui.dp(12));
+        sv.setClipToPadding(true);
+        sv.setClipChildren(true);
+        sv.setFocusable(false);
+        sv.addView(inner, new FrameLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = Ui.dp(GAP);
+        card.addView(sv, lp);
         return this;
     }
 
@@ -331,6 +406,7 @@ final class Dropdown extends FrameLayout {
     static final int CC_WIDTH = 4 * CC_UNIT + 3 * CC_GAP;
     private static final float CC_RADIUS = 22;
     private GridLayout ccGrid;
+    private TextView ccHint;
 
     Dropdown ccGrid() {
         isCcGrid = true;
@@ -342,10 +418,19 @@ final class Dropdown extends FrameLayout {
         ccGrid.setColumnCount(4);
         ccGrid.setClipChildren(false);
         card.addView(ccGrid);
+        ccHint = text(10.5f, 550, 0xCCFFFFFF);
+        ccHint.setGravity(Gravity.CENTER);
+        ccHint.setText("");
+        card.addView(ccHint, new LinearLayout.LayoutParams(-1, Ui.dp(18)));
         return this;
     }
 
     private View ccTile(int row, int col, int rowSpan, int colSpan, Runnable click) {
+        return ccTile(row, col, rowSpan, colSpan, click, null);
+    }
+
+    private View ccTile(int row, int col, int rowSpan, int colSpan, Runnable click,
+                        View.OnFocusChangeListener focusListener) {
         LinearLayout t = new LinearLayout(getContext());
         int w = Ui.dp(colSpan * CC_UNIT + (colSpan - 1) * CC_GAP);
         int h = Ui.dp(rowSpan * CC_UNIT + (rowSpan - 1) * CC_GAP);
@@ -366,7 +451,11 @@ final class Dropdown extends FrameLayout {
             triggerCardGlow(v);
             click.run();
         });
-        Glass.interactive(t, 1.06f, true, null);
+        Glass.interactive(t, 1.06f, true, focusListener != null ? focusListener : (v, hasFocus) -> {
+            if (hasFocus && ccHint != null) {
+                ccHint.setText("");
+            }
+        });
         GridLayout.LayoutParams lp = new GridLayout.LayoutParams(
                 GridLayout.spec(row, rowSpan), GridLayout.spec(col, colSpan));
         lp.width = w;
@@ -446,7 +535,16 @@ final class Dropdown extends FrameLayout {
 
     /** A small square icon button. */
     Dropdown ccSmall(int row, int col, int icon, Runnable click) {
-        LinearLayout t = (LinearLayout) ccTile(row, col, 1, 1, click);
+        return ccSmall(row, col, icon, null, click);
+    }
+
+    /** A small square icon button with a hover hint label shown below the Control Center grid. */
+    Dropdown ccSmall(int row, int col, int icon, String label, Runnable click) {
+        LinearLayout t = (LinearLayout) ccTile(row, col, 1, 1, click, (v, hasFocus) -> {
+            if (ccHint != null) {
+                ccHint.setText(hasFocus && label != null ? label : "");
+            }
+        });
         t.setGravity(Gravity.CENTER);
         ImageView iv = ccIcon(icon, 19, darkText ? Glass.FG_LIGHT_BG : Glass.FG);
         adaptiveIcons.add(iv);
@@ -578,6 +676,7 @@ final class Dropdown extends FrameLayout {
         Bitmap oldBehind = this.behind;
         this.behind = null;
         isCcGrid = false;
+        ccHint = null;
         cancelChildAnimations();
         card.setAlpha(1f);
         card.setScaleX(1f);

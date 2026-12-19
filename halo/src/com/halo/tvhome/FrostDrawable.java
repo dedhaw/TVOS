@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.View;
 
@@ -32,6 +33,8 @@ import java.util.Map;
 final class FrostDrawable extends Drawable implements Choreographer.FrameCallback {
     private static final float GLOW_SELECT = 0.45f;
     private static final float GLOW_HOLD_SEC = 0.16f;
+    private static final long DEFAULT_REFRACT_FADE_MS = 280L;
+    private static final long LIVE_REFRACT_FADE_MS = 220L;
 
     private static final Object CACHE_LOCK = new Object();
     private static final int CACHE_CAPACITY = 10;
@@ -199,6 +202,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private final View host;
     private final Paint frost = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint refracted = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint prevRefracted = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint meniscus = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint caustic = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -213,6 +217,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private BitmapShader shader;
     private Bitmap frostBmp;
     private Bitmap refractedBmp;
+    private Bitmap prevRefractedBmp;
     private float bakedAspect;
     private int bakedW, bakedH, bakedLeft, bakedTop;
     private float bakedRadius;
@@ -223,6 +228,10 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private int pendingW, pendingH;
     private final View.OnLayoutChangeListener layoutListener;
     private BitmapShader refractedShader;
+    private BitmapShader prevRefractedShader;
+    private long refractBlendStartMs;
+    private long refractBlendDurMs;
+    private boolean refractFadePosted;
     private Shader aimedRimShader;
     private RadialGradient glowShader;
 
@@ -239,6 +248,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private boolean prismatic;
     private boolean released;
     private boolean liveBakeInFlight;
+    private boolean liveBakePending;
     private GlassOptics optics;
 
     private float lightDirX = -0.60f;
@@ -262,6 +272,22 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     private final int[] rimColors = new int[3];
 
     private int alpha = 255;
+
+    private final Runnable refractFadeTick = new Runnable() {
+        @Override
+        public void run() {
+            refractFadePosted = false;
+            if (released || prevRefractedBmp == null) return;
+            long elapsed = SystemClock.uptimeMillis() - refractBlendStartMs;
+            if (elapsed >= refractBlendDurMs) {
+                finishRefractBlend();
+                invalidateSelf();
+            } else {
+                invalidateSelf();
+                scheduleRefractFade();
+            }
+        }
+    };
 
     FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom, int rimColor) {
         this(host, snapshot, radius, washTop, washBottom, rimColor, rimColor, rimColor, false);
@@ -350,25 +376,116 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     }
 
     void setRefracted(Bitmap b, int w, int h, int left, int top, float radiusPx, GlassOptics o) {
+        long fade = (b != null && refractedBmp != null && refractedBmp != b
+                && !refractedBmp.isRecycled() && w == bakedW && h == bakedH)
+                ? DEFAULT_REFRACT_FADE_MS : 0L;
+        setRefracted(b, w, h, left, top, radiusPx, o, fade);
+    }
+
+    void setRefracted(Bitmap b, int w, int h, int left, int top, float radiusPx, GlassOptics o, long fadeMs) {
         if (released) {
             if (b != null && !b.isRecycled()) b.recycle();
             return;
         }
         bakeGen++;
-        final Bitmap prev = refractedBmp;
-        refractedBmp = b;
-        bakedAspect = (b != null && b.getHeight() > 0) ? b.getWidth() / (float) b.getHeight() : 0f;
-        bakedW = w;
-        bakedH = h;
-        bakedLeft = left;
-        bakedTop = top;
-        bakedRadius = radiusPx;
-        if (o != null) optics = o;
-        refractedShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        refracted.setShader(refractedShader);
-        refracted.setAlpha(alpha);
-        invalidateSelf();
-        if (prev != b) recycleSafely(prev);
+        boolean doFade = fadeMs > 0 && b != null && !b.isRecycled()
+                && refractedBmp != null && refractedBmp != b && !refractedBmp.isRecycled()
+                && w == bakedW && h == bakedH && Math.abs(radiusPx - bakedRadius) <= 0.75f
+                && host.isAttachedToWindow();
+        if (doFade) {
+            final Bitmap oldPrev = prevRefractedBmp;
+            if (oldPrev != null && oldPrev != refractedBmp && oldPrev != b) {
+                recycleSafely(oldPrev);
+            }
+            prevRefractedBmp = refractedBmp;
+            prevRefractedShader = refractedShader;
+            prevRefracted.setShader(prevRefractedShader);
+            prevRefracted.setAlpha(alpha);
+
+            refractedBmp = b;
+            bakedAspect = b.getHeight() > 0 ? b.getWidth() / (float) b.getHeight() : 0f;
+            bakedW = w;
+            bakedH = h;
+            bakedLeft = left;
+            bakedTop = top;
+            bakedRadius = radiusPx;
+            if (o != null) optics = o;
+            refractedShader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            refracted.setShader(refractedShader);
+            refracted.setAlpha(alpha);
+
+            refractBlendStartMs = SystemClock.uptimeMillis();
+            refractBlendDurMs = fadeMs;
+            scheduleRefractFade();
+            invalidateSelf();
+        } else {
+            final Bitmap prev = refractedBmp;
+            clearPrevRefracted(b);
+            refractedBmp = b;
+            bakedAspect = (b != null && b.getHeight() > 0) ? b.getWidth() / (float) b.getHeight() : 0f;
+            bakedW = w;
+            bakedH = h;
+            bakedLeft = left;
+            bakedTop = top;
+            bakedRadius = radiusPx;
+            if (o != null) optics = o;
+            refractedShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            refracted.setShader(refractedShader);
+            refracted.setAlpha(alpha);
+            invalidateSelf();
+            if (prev != b) recycleSafely(prev);
+        }
+    }
+
+    private void scheduleRefractFade() {
+        if (refractFadePosted || released || !host.isAttachedToWindow()) return;
+        refractFadePosted = true;
+        host.postOnAnimation(refractFadeTick);
+    }
+
+    private void finishRefractBlend() {
+        clearPrevRefracted(null);
+    }
+
+    private void clearPrevRefracted(Bitmap keep) {
+        if (refractFadePosted) {
+            host.removeCallbacks(refractFadeTick);
+            refractFadePosted = false;
+        }
+        final Bitmap oldPrev = prevRefractedBmp;
+        prevRefractedBmp = null;
+        prevRefractedShader = null;
+        prevRefracted.setShader(null);
+        refractBlendStartMs = 0L;
+        refractBlendDurMs = 0L;
+        if (oldPrev != null && oldPrev != keep && oldPrev != refractedBmp) {
+            recycleSafely(oldPrev);
+        }
+    }
+
+    boolean matchesWash(int top, int bottom) {
+        return washTop == top && washBottom == bottom;
+    }
+
+    void updateBackdropAndRefracted(Bitmap sharp, Bitmap newRefracted, int w, int h,
+                                    int left, int top, float radiusPx, GlassOptics o, long fadeMs) {
+        if (released) {
+            if (newRefracted != null && !newRefracted.isRecycled()) newRefracted.recycle();
+            return;
+        }
+        if (sharp != null && !sharp.isRecycled()) {
+            this.frostBmp = sharp;
+            this.shader = new BitmapShader(sharp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            this.frost.setShader(shader);
+            int sw = host.getResources().getDisplayMetrics().widthPixels;
+            this.scale = sw > 0 && sharp.getWidth() > 0 ? sw / (float) sharp.getWidth() : 1f;
+        }
+        if (o != null) setOptics(o);
+        if (newRefracted != null) {
+            setRefracted(newRefracted, w, h, left, top, radiusPx, o, fadeMs);
+        } else {
+            invalidateSelf();
+        }
     }
 
     /**
@@ -389,7 +506,11 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
             invalidateSelf();
             return;
         }
-        if (liveBakeInFlight) return;
+        if (liveBakeInFlight) {
+            liveBakePending = true;
+            return;
+        }
+        liveBakePending = false;
         final int w = host.getWidth();
         final int h = host.getHeight();
         if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) {
@@ -427,10 +548,15 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
                     boolean active = !released && gen == bakeGen && host.isAttachedToWindow()
                             && host.getWidth() == w && host.getHeight() == h;
                     if (active && result != null) {
-                        setRefracted(result, w, h, left, top, rad, o);
+                        setRefracted(result, w, h, left, top, rad, o, LIVE_REFRACT_FADE_MS);
                         host.invalidate();
                     } else if (result != null && !result.isRecycled()) {
                         result.recycle();
+                    }
+                    if (liveBakePending && !released && host.isAttachedToWindow()
+                            && frostBmp != null && !frostBmp.isRecycled()) {
+                        liveBakePending = false;
+                        updateLiveSnapshot(frostBmp);
                     }
                 });
             });
@@ -443,13 +569,22 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
     /** Marks this drawable released, cancels any active glow animation, and recycles held bitmaps. */
     void releaseRefracted() {
         released = true;
+        liveBakePending = false;
         bakeGen++;
         cancelGlow();
+        host.removeCallbacks(refractFadeTick);
+        refractFadePosted = false;
         pendingSnap = null;
         pendingOptics = null;
         pendingSnapHash = 0L;
         pendingW = pendingH = 0;
         host.removeOnLayoutChangeListener(layoutListener);
+        final Bitmap prevOld = prevRefractedBmp;
+        prevRefractedBmp = null;
+        prevRefractedShader = null;
+        prevRefracted.setShader(null);
+        refractBlendStartMs = 0L;
+        refractBlendDurMs = 0L;
         final Bitmap prev = refractedBmp;
         refractedBmp = null;
         bakedAspect = 0f;
@@ -458,6 +593,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         refractedShader = null;
         refracted.setShader(null);
         recycleSafely(prev);
+        if (prevOld != prev) recycleSafely(prevOld);
     }
 
     private void recycleSafely(final Bitmap bmp) {
@@ -776,10 +912,34 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         if (useRefracted) {
             // Baked bilalgursen/liquid-glass surface already includes refraction, frost, tint,
             // top reflection, 3-band inner shading, MIRROR rim, Fresnel, caustic, border, outline.
-            m.setScale(r.width() / refractedBmp.getWidth(), r.height() / refractedBmp.getHeight());
-            m.postTranslate(r.left, r.top);
-            refractedShader.setLocalMatrix(m);
-            c.drawRoundRect(r, radius, radius, refracted);
+            if (prevRefractedShader != null && prevRefractedBmp != null
+                    && !prevRefractedBmp.isRecycled() && refractBlendDurMs > 0) {
+                float rawT = (SystemClock.uptimeMillis() - refractBlendStartMs) / (float) refractBlendDurMs;
+                float t = GlassSpring.clamp(rawT, 0f, 1f);
+                float eased = 1f - (1f - t) * (1f - t) * (1f - t);
+
+                m.setScale(r.width() / prevRefractedBmp.getWidth(), r.height() / prevRefractedBmp.getHeight());
+                m.postTranslate(r.left, r.top);
+                prevRefractedShader.setLocalMatrix(m);
+                prevRefracted.setAlpha(alpha);
+                c.drawRoundRect(r, radius, radius, prevRefracted);
+
+                m.setScale(r.width() / refractedBmp.getWidth(), r.height() / refractedBmp.getHeight());
+                m.postTranslate(r.left, r.top);
+                refractedShader.setLocalMatrix(m);
+                refracted.setAlpha(Math.round(alpha * eased));
+                c.drawRoundRect(r, radius, radius, refracted);
+                refracted.setAlpha(alpha);
+
+                if (t < 1f || !refractFadePosted) {
+                    scheduleRefractFade();
+                }
+            } else {
+                m.setScale(r.width() / refractedBmp.getWidth(), r.height() / refractedBmp.getHeight());
+                m.postTranslate(r.left, r.top);
+                refractedShader.setLocalMatrix(m);
+                c.drawRoundRect(r, radius, radius, refracted);
+            }
             // Baked surface already contains rim, Fresnel, caustic, reflection and outline.
         } else {
             if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
@@ -868,6 +1028,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         alpha = a;
         frost.setAlpha(a);
         refracted.setAlpha(a);
+        prevRefracted.setAlpha(a);
         wash.setAlpha(a);
         meniscus.setAlpha(a);
         caustic.setAlpha(a);

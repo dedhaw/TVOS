@@ -81,6 +81,7 @@ final class WallpaperPicker extends FrameLayout {
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
         TextView close = text(13, 600, 0xFFFFFFFF);
+        close.setTextColor(Glass.FG);
         close.setText("Back");
         close.setGravity(Gravity.CENTER);
         close.setPadding(Ui.dp(20), Ui.dp(10), Ui.dp(20), Ui.dp(10));
@@ -210,7 +211,7 @@ final class WallpaperPicker extends FrameLayout {
         String selected = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
         if (names.isEmpty()) {
             TextView empty = text(16, 500, 0xB3FFFFFF);
-            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
+            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers or files/art to see them here.");
             empty.setPadding(Ui.dp(18), Ui.dp(18), Ui.dp(18), Ui.dp(18));
             empty.setFocusable(true);
             cards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
@@ -242,6 +243,7 @@ final class WallpaperPicker extends FrameLayout {
             thumbViews.add(thumb);
 
             TextView label = text(12, 600, 0xFFFFFFFF);
+            label.setTextColor(Glass.FG);
             label.setText(name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", ""));
             label.setSingleLine(true);
             label.setEllipsize(TextUtils.TruncateAt.END);

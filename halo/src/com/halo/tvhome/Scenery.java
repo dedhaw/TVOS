@@ -7,11 +7,11 @@ import android.media.MediaMetadataRetriever;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-/** Local wallpapers copied into Android/data/com.halo.tvhome/files/wallpapers/. */
+/** Local wallpapers and artwork copied into Android/data/com.halo.tvhome/files/wallpapers/ and files/art/. */
 final class Scenery {
     static final String DEFAULT_WALLPAPER = "";
     private static final int W = 1920, H = 1080;
@@ -31,33 +31,18 @@ final class Scenery {
     }
 
     static File[] videos(Context c) {
-        File dir = c != null ? c.getExternalFilesDir("wallpapers") : null;
-        if (dir == null) return new File[0];
-        File[] fs = dir.listFiles(f -> f.isFile()
-                && f.getName().toLowerCase(Locale.ROOT).matches(".*\\.(mp4|mov)$"));
-        if (fs == null) return new File[0];
-        Arrays.sort(fs, (a, b) -> a.getName().compareTo(b.getName()));
-        return fs;
+        return files(c, "mp4", "mov");
     }
 
     static File videoFile(Context c, String name) {
         if (c == null || name == null || !name.startsWith("Video: ")) return null;
-        File dir = c.getExternalFilesDir("wallpapers");
-        if (dir == null) return null;
         String fileName = name.substring(7);
         if (fileName.isEmpty()) return null;
-        File f = new File(dir, fileName);
-        return f.isFile() && f.canRead() ? f : null;
+        return resolve(c, fileName);
     }
 
     static File[] photos(Context c) {
-        File dir = c != null ? c.getExternalFilesDir("wallpapers") : null;
-        if (dir == null) return new File[0];
-        File[] fs = dir.listFiles((d, n) -> n.toLowerCase(Locale.ROOT)
-                .matches(".*\\.(jpe?g|png|webp)$"));
-        if (fs == null) return new File[0];
-        Arrays.sort(fs, (a, b) -> a.getName().compareTo(b.getName()));
-        return fs;
+        return files(c, "jpg", "jpeg", "png", "webp");
     }
 
     static Bitmap load(Context c, String name) {
@@ -120,8 +105,7 @@ final class Scenery {
     static Bitmap thumb(Context c, String name, int w, int h) {
         boolean video = name.startsWith("Video: ");
         if (!video && !name.startsWith("Photo: ")) return null;
-        File dir = c.getExternalFilesDir("wallpapers");
-        File src = video ? videoFile(c, name) : dir == null ? null : new File(dir, name.substring(7));
+        File src = video ? videoFile(c, name) : resolve(c, name.substring(7));
         if (src == null || !src.isFile()) return null;
 
         File cacheDir = new File(c.getCacheDir(), "wallpaper-thumbs");
@@ -175,11 +159,40 @@ final class Scenery {
         }
     }
 
+    private static File resolve(Context c, String fileName) {
+        if (c == null || fileName == null || fileName.isEmpty()) return null;
+        for (String sub : new String[] {"wallpapers", "art"}) {
+            File dir = c.getExternalFilesDir(sub);
+            if (dir == null) continue;
+            File f = new File(dir, fileName);
+            if (f.isFile() && f.canRead()) return f;
+        }
+        return null;
+    }
+
+    private static File[] files(Context c, String... exts) {
+        if (c == null) return new File[0];
+        List<File> out = new ArrayList<>();
+        for (String sub : new String[] {"wallpapers", "art"}) {
+            File dir = c.getExternalFilesDir(sub);
+            if (dir == null) continue;
+            File[] fs = dir.listFiles(f -> {
+                if (!f.isFile()) return false;
+                String n = f.getName().toLowerCase(Locale.ROOT);
+                for (String ext : exts) if (n.endsWith("." + ext)) return true;
+                return false;
+            });
+            if (fs == null) continue;
+            Collections.addAll(out, fs);
+        }
+        Collections.sort(out, (a, b) -> a.getName().compareTo(b.getName()));
+        return out.toArray(new File[0]);
+    }
+
     private static Bitmap photo(Context c, String file) {
         if (c == null || file == null || file.isEmpty()) return null;
-        File dir = c.getExternalFilesDir("wallpapers");
-        if (dir == null) return null;
-        File f = new File(dir, file);
+        File f = resolve(c, file);
+        if (f == null) return null;
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(f.getPath(), o);

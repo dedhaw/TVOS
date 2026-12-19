@@ -3,6 +3,7 @@ package com.halo.tvhome;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.provider.Settings;
 import android.widget.Toast;
@@ -79,6 +80,42 @@ final class Actions {
     static void volume(Context c, int direction) {
         AudioManager am = c.getSystemService(AudioManager.class);
         am.adjustSuggestedStreamVolume(direction, AudioManager.STREAM_MUSIC, AudioManager.FLAG_SHOW_UI);
+    }
+
+    static void airplay(Context c) {
+        try {
+            c.startActivity(component("com.apple.airplay.amazon.airplay",
+                    "com.apple.airplay.amazon.airplay.MainActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return;
+        } catch (Exception ignored) {
+        }
+        PackageManager pm = c.getPackageManager();
+        String[] pkgs = {
+                "com.apple.airplay.amazon.airplay",
+                "com.ionitech.airscreen",
+                "com.waxrain.airplaydmr3",
+                "com.waxrain.airplaydmr2"
+        };
+        for (String pkg : pkgs) {
+            Intent leanback = pm.getLeanbackLaunchIntentForPackage(pkg);
+            if (leanback != null) {
+                try {
+                    c.startActivity(leanback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                try {
+                    c.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        Toast.makeText(c, "AirPlay is not available on this device", Toast.LENGTH_SHORT).show();
     }
 
     private Actions() {}

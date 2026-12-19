@@ -46,6 +46,8 @@ deploy: build connect
 	$(ADB) shell dumpsys deviceidle whitelist +$(PKG)
 	$(ADB) shell appops set $(PKG) AUTO_START allow >/dev/null 2>&1 || true
 	$(ADB) shell appops set $(PKG) REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
+	$(ADB) shell appops set $(PKG) WRITE_SETTINGS allow >/dev/null 2>&1 || true
+	$(ADB) shell pm grant $(PKG) android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
 	$(ADB) shell appops write-settings >/dev/null 2>&1 || true
 	$(ADB) shell cmd notification allow_listener $(PKG)/$(PKG).MediaListener
 	$(ADB) shell settings put system sound_effects_enabled 0
