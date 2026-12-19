@@ -207,11 +207,12 @@ final class WallpaperPicker extends FrameLayout {
 
     private void buildGrid(int taskGeneration) {
         clearGrid();
-        List<String> names = Scenery.all(getContext());
+        java.util.Map<String, List<String>> grouped = Scenery.grouped(getContext());
         String selected = prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER);
+        List<String> names = Scenery.all(getContext());
         if (names.isEmpty()) {
             TextView empty = text(16, 500, 0xB3FFFFFF);
-            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers or files/art to see them here.");
+            empty.setText("Add photos or videos to Android/data/com.halo.tvhome/files/wallpapers to see them here.");
             empty.setPadding(Ui.dp(18), Ui.dp(18), Ui.dp(18), Ui.dp(18));
             empty.setFocusable(true);
             cards.addView(empty, new LinearLayout.LayoutParams(-1, -2));
@@ -219,72 +220,37 @@ final class WallpaperPicker extends FrameLayout {
             return;
         }
 
-        GridLayout grid = new GridLayout(getContext());
-        grid.setColumnCount(3);
-        grid.setUseDefaultMargins(false);
-        grid.setClipChildren(false);
-        grid.setClipToPadding(false);
-        for (int i = 0; i < names.size(); i++) {
-            final String name = names.get(i);
-            FrameLayout tile = new FrameLayout(getContext());
-            tile.setFocusable(true);
-            tile.setClickable(true);
-            tile.setBackground(Glass.settingsCard(14));
+        for (java.util.Map.Entry<String, List<String>> entry : grouped.entrySet()) {
+            String category = entry.getKey();
+            List<String> catNames = entry.getValue();
+            if (catNames.isEmpty()) continue;
 
-            ImageView thumb = new ImageView(getContext());
-            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            GradientDrawable thumbBg = new GradientDrawable();
-            thumbBg.setCornerRadius(Ui.dp(8));
-            thumbBg.setColor(0x26FFFFFF);
-            thumb.setBackground(thumbBg);
-            FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(-1, -1);
-            thumbLp.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(26));
-            tile.addView(thumb, thumbLp);
-            thumbViews.add(thumb);
+            TextView header = text(12, 700, 0xB3FFFFFF);
+            header.setText(Scenery.categoryLabel(category).toUpperCase(java.util.Locale.ROOT));
+            header.setLetterSpacing(0.14f);
+            header.setPadding(Ui.dp(8), Ui.dp(18), Ui.dp(8), Ui.dp(2));
+            header.setFocusable(false);
+            cards.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-            TextView label = text(12, 600, 0xFFFFFFFF);
-            label.setTextColor(Glass.FG);
-            label.setText(name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", ""));
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(Ui.dp(4), 0, Ui.dp(4), Ui.dp(4));
-            label.setDuplicateParentStateEnabled(true);
-            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(-1, Ui.dp(22), Gravity.BOTTOM);
-            tile.addView(label, labelLp);
-
-            if (name.equals(selected)) {
-                ImageView check = new ImageView(getContext());
-                check.setImageResource(R.drawable.ic_check);
-                check.setImageTintList(android.content.res.ColorStateList.valueOf(0xFF30D158));
-                GradientDrawable checkBg = new GradientDrawable();
-                checkBg.setShape(GradientDrawable.OVAL);
-                checkBg.setColor(0xB3000000);
-                check.setBackground(checkBg);
-                check.setPadding(Ui.dp(3), Ui.dp(3), Ui.dp(3), Ui.dp(3));
-                FrameLayout.LayoutParams checkLp = new FrameLayout.LayoutParams(Ui.dp(22), Ui.dp(22), Gravity.TOP | Gravity.END);
-                checkLp.setMargins(0, Ui.dp(10), Ui.dp(10), 0);
-                tile.addView(check, checkLp);
-                initialFocus = tile;
+            GridLayout grid = new GridLayout(getContext());
+            grid.setColumnCount(3);
+            grid.setUseDefaultMargins(false);
+            grid.setClipChildren(false);
+            grid.setClipToPadding(false);
+            for (int i = 0; i < catNames.size(); i++) {
+                final String name = catNames.get(i);
+                FrameLayout tile = createTile(name, selected, taskGeneration);
+                GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+                lp.columnSpec = GridLayout.spec(i % 3, 1f);
+                lp.width = 0;
+                lp.height = Ui.dp(150);
+                lp.setMargins(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+                grid.addView(tile, lp);
             }
-
-            tile.setOnClickListener(v -> {
-                prefs.edit().putString("wallpaper", name)
-                        .putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
-                if (host != null) host.onWallpaperSelected(name);
-                close();
-            });
-            Glass.interactive(tile, 1.03f, true, null);
-
-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.columnSpec = GridLayout.spec(i % 3, 1f);
-            lp.width = 0;
-            lp.height = Ui.dp(150);
-            lp.setMargins(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
-            grid.addView(tile, lp);
-            if (i == 0 && !selected.equals(name)) initialFocus = tile;
+            cards.addView(grid, new LinearLayout.LayoutParams(-1, -2));
         }
-        cards.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+
+        if (initialFocus == null && !names.isEmpty()) initialFocus = thumbViews.get(0).getParent() instanceof View ? (View) thumbViews.get(0).getParent() : null;
 
         // Fill in outward from the selected wallpaper, which is what is on screen first.
         int n = names.size(), start = Math.max(0, names.indexOf(selected));
@@ -292,6 +258,60 @@ final class WallpaperPicker extends FrameLayout {
             if (start + d < n) loadThumb(names.get(start + d), thumbViews.get(start + d), taskGeneration);
             if (d > 0 && start - d >= 0) loadThumb(names.get(start - d), thumbViews.get(start - d), taskGeneration);
         }
+    }
+
+    /** Creates a focusable tile with a thumbnail and label; tracks the thumbnail in thumbViews. */
+    private FrameLayout createTile(String name, String selected, int taskGeneration) {
+        FrameLayout tile = new FrameLayout(getContext());
+        tile.setFocusable(true);
+        tile.setClickable(true);
+        tile.setBackground(Glass.settingsCard(14));
+
+        ImageView thumb = new ImageView(getContext());
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        GradientDrawable thumbBg = new GradientDrawable();
+        thumbBg.setCornerRadius(Ui.dp(8));
+        thumbBg.setColor(0x26FFFFFF);
+        thumb.setBackground(thumbBg);
+        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(-1, -1);
+        thumbLp.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(26));
+        tile.addView(thumb, thumbLp);
+        thumbViews.add(thumb);
+
+        TextView label = text(12, 600, 0xFFFFFFFF);
+        label.setTextColor(Glass.FG);
+        label.setText(name.replaceFirst("^(Photo|Video): ", "").replaceFirst("\\.[^.]+$", ""));
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(Ui.dp(4), 0, Ui.dp(4), Ui.dp(4));
+        label.setDuplicateParentStateEnabled(true);
+        FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(-1, Ui.dp(22), Gravity.BOTTOM);
+        tile.addView(label, labelLp);
+
+        if (name.equals(selected)) {
+            ImageView check = new ImageView(getContext());
+            check.setImageResource(R.drawable.ic_check);
+            check.setImageTintList(android.content.res.ColorStateList.valueOf(0xFF30D158));
+            GradientDrawable checkBg = new GradientDrawable();
+            checkBg.setShape(GradientDrawable.OVAL);
+            checkBg.setColor(0xB3000000);
+            check.setBackground(checkBg);
+            check.setPadding(Ui.dp(3), Ui.dp(3), Ui.dp(3), Ui.dp(3));
+            FrameLayout.LayoutParams checkLp = new FrameLayout.LayoutParams(Ui.dp(22), Ui.dp(22), Gravity.TOP | Gravity.END);
+            checkLp.setMargins(0, Ui.dp(10), Ui.dp(10), 0);
+            tile.addView(check, checkLp);
+            initialFocus = tile;
+        }
+
+        tile.setOnClickListener(v -> {
+            prefs.edit().putString("wallpaper", name)
+                    .putLong("wallpaper_rotated_at", System.currentTimeMillis()).apply();
+            if (host != null) host.onWallpaperSelected(name);
+            close();
+        });
+        Glass.interactive(tile, 1.03f, true, null);
+        return tile;
     }
 
     private void loadThumb(String name, ImageView view, int taskGeneration) {

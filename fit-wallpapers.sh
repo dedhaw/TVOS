@@ -54,38 +54,40 @@ DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# Walk the wallpapers dir and its category subfolders.
+list_files() {
+    local dir="$1"
+    "${ADB[@]}" shell "cd '$dir' && find . -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.mp4' -o -iname '*.mov' \)" | sed "s|^\./||"
+}
+
 # ---- stills ------------------------------------------------------------------
-"${ADB[@]}" shell ls "$DIR" | while IFS= read -r name; do
-    case "$name" in
-        *.jpg|*.jpeg|*.png|*.webp) ;;
-        *) continue ;;
-    esac
-    echo "still: $name"
+# The art subfolder is intentionally skipped: artworks are kept at high resolution
+# (art mode decodes them at up to 1920px) and are never downsampled to fit.
+"${ADB[@]}" shell "cd '$DIR' && find . -maxdepth 2 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) ! -path './art/*'" | sed 's|^\./||' | while IFS= read -r rel; do
+    name="$(basename "$rel")"
+    echo "still: $rel"
     if [ "$DRY_RUN" -eq 1 ]; then
         echo "  (dry-run) would cover-resize to ${TARGET_W}x${TARGET_H}"
         continue
     fi
-    "${ADB[@]}" pull "$DIR/$name" "$TMP_DIR/src" >/dev/null
+    "${ADB[@]}" pull "$DIR/$rel" "$TMP_DIR/src" >/dev/null
     sips -s format jpeg -s formatOptions 88 --resampleWidth "$TARGET_W" "$TMP_DIR/src" --out "$TMP_DIR/out.jpg" >/dev/null
     h=$(sips -g pixelHeight "$TMP_DIR/out.jpg" | awk '/pixelHeight/{print $2}')
     if [ "$h" -gt "$TARGET_H" ]; then
         sips -c "$TARGET_H" "$TARGET_W" "$TMP_DIR/out.jpg" >/dev/null
     fi
-    "${ADB[@]}" push "$TMP_DIR/out.jpg" "$DIR/${name%.*}.jpg" >/dev/null && echo "  pushed ${name%.*}.jpg"
+    "${ADB[@]}" push "$TMP_DIR/out.jpg" "$DIR/${rel%.*}.jpg" >/dev/null && echo "  pushed ${rel%.*}.jpg"
 done
 
 # ---- videos ------------------------------------------------------------------
-"${ADB[@]}" shell ls "$DIR" | while IFS= read -r name; do
-    case "$name" in
-        *.mp4|*.mov) ;;
-        *) continue ;;
-    esac
-    echo "video: $name"
+"${ADB[@]}" shell "cd '$DIR' && find . -maxdepth 2 -type f \( -iname '*.mp4' -o -iname '*.mov' \) ! -path './art/*'" | sed 's|^\./||' | while IFS= read -r rel; do
+    name="$(basename "$rel")"
+    echo "video: $rel"
     if [ "$DRY_RUN" -eq 1 ]; then
         echo "  (dry-run) would letterbox-crop and cover-scale to ${TARGET_W}x${TARGET_H}"
         continue
     fi
-    "${ADB[@]}" pull "$DIR/$name" "$TMP_DIR/src.mp4" >/dev/null
+    "${ADB[@]}" pull "$DIR/$rel" "$TMP_DIR/src.mp4" >/dev/null
     read SRC_W SRC_H CROP_TOP CROP_H < <(python3 - "$TMP_DIR/src.mp4" << 'PY'
 import subprocess, sys
 video = sys.argv[1]
@@ -117,7 +119,7 @@ PY
     FILTER="crop=${SRC_W}:${CROP_H}:0:${CROP_TOP},scale=${TARGET_W}:${TARGET_H}:force_original_aspect_ratio=increase,crop=${TARGET_W}:${TARGET_H}"
     ffmpeg -y -v error -i "$TMP_DIR/src.mp4" -an -c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p \
         -vf "$FILTER" -movflags +faststart "$TMP_DIR/out.mp4"
-    "${ADB[@]}" push "$TMP_DIR/out.mp4" "$DIR/$name" >/dev/null && echo "  pushed $name"
+    "${ADB[@]}" push "$TMP_DIR/out.mp4" "$DIR/$rel" >/dev/null && echo "  pushed $rel"
 done
 
 echo "done"

@@ -1,27 +1,32 @@
 #!/bin/bash
-# Usage: ./set-video-wallpaper.sh [--no-transcode] <video.mov|mp4> [name]
+# Usage: ./set-video-wallpaper.sh [--no-transcode] [--subfolder FOLDER] <video.mov|mp4> [name]
 # Transcodes a video to 1080p H.264 MP4, pushes it to the TV, and sets it as the live wallpaper.
 set -euo pipefail
 
-DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers
+BASE_DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers
 NO_TRANSCODE=0
+SUBFOLDER=""
 ARGS=()
 
-for arg in "$@"; do
-    case "$arg" in
-        --no-transcode) NO_TRANSCODE=1 ;;
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-transcode) NO_TRANSCODE=1; shift ;;
+        --subfolder) SUBFOLDER="$2"; shift 2 ;;
         -h|--help)
-            echo "Usage: $0 [--no-transcode] <video.mov|mp4> [name]"
+            echo "Usage: $0 [--no-transcode] [--subfolder FOLDER] <video.mov|mp4> [name]"
             exit 0
             ;;
-        *) ARGS+=("$arg") ;;
+        *) ARGS+=("$1"); shift ;;
     esac
 done
 
 if [ "${#ARGS[@]}" -lt 1 ] || [ "${#ARGS[@]}" -gt 2 ]; then
-    echo "Usage: $0 [--no-transcode] <video.mov|mp4> [name]" >&2
+    echo "Usage: $0 [--no-transcode] [--subfolder FOLDER] <video.mov|mp4> [name]" >&2
     exit 1
 fi
+
+DIR="$BASE_DIR"
+[ -n "$SUBFOLDER" ] && DIR="$BASE_DIR/$SUBFOLDER"
 
 SRC="${ARGS[0]}"
 if [ ! -f "$SRC" ]; then
