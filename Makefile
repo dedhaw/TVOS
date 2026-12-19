@@ -20,6 +20,7 @@ help:
 	@echo "  make wallpaper FILE=<path> Push and set wallpaper via ./set-wallpaper.sh"
 	@echo "  make video-wallpaper FILE=<path> [NAME=<name>]  Push and set video wallpaper via ./set-video-wallpaper.sh"
 	@echo "  make apple-wallpapers            Install Apple animated aerials and still wallpapers via ./install-apple-wallpapers.sh"
+	@echo "  make more-wallpapers             Install 10 more stills + 3 more videos per category via ./install-more-wallpapers.sh"
 	@echo "  make fit-wallpapers [SIZE=...] [DRY_RUN=1]  Crop letterbox bars & cover-scale TV wallpapers via ./fit-wallpapers.sh"
 	@echo "  make screenshot [OUT=...]  Capture TV screenshot to $(OUT)"
 	@echo "  make logs                  Stream HaloHome and crash logs"
@@ -97,6 +98,9 @@ video-wallpaper: connect
 
 apple-wallpapers: connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./install-apple-wallpapers.sh
+
+more-wallpapers: connect
+	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./install-more-wallpapers.sh
 
 fit-wallpapers: connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./fit-wallpapers.sh $(if $(SIZE),--size "$(SIZE)") $(if $(DRY_RUN),--dry-run)

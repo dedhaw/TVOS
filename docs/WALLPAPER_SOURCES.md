@@ -95,3 +95,24 @@ Downloads public-domain nature photos from Wikimedia Commons into
 (`Android/data/com.halo.tvhome/files/wallpapers/`). Sources are 3840px+ so they downsample cleanly
 to the TV's 1920×1080: Northern Lights over Mývatn, Iceland; Half Dome, Yosemite; Glacier Point over
 Yosemite Valley; Tunnel View, Yosemite Valley; and Valley View, Yosemite.
+
+## More wallpapers (10 stills + 3 videos per category)
+
+```sh
+./install-more-wallpapers.sh [--stills] [--videos] [--skip-push]
+```
+
+Downloads 50 public-domain stills (10 per category — nature, art, modern, space, aerial) from
+Wikimedia Commons into `~/.cache/halo-more-wallpapers/` and pushes them to the matching category
+subfolders. Videos come in two flavors:
+
+- **aerial / nature / space** — real public-domain footage from Wikimedia Commons (e.g. Staircase
+  Falls timelapse, Volcano eruption of Litli-Hrútur, Galaxy Collision Animation, Mars Horizon Views,
+  Journey into the Orion Nebula, Chat Mami Beach Aerial, Portobello Beach Aerial, Ober Mountain Aerial
+  Tramway).
+- **modern / art** — slow Ken Burns zooms generated locally with `ffmpeg` over public-domain stills
+  (e.g. Sky Gradient, Blue-Orange Gradient Sunset, High Sky Minimal, La Grande Jatte, The Night Café,
+  Slave Ship).
+
+Videos are transcoded to 1080p H.264 for Fire OS 7 and pushed to the category subfolders. All
+media stays in the local cache and is never committed to this repository.
