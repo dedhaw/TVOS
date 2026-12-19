@@ -104,6 +104,7 @@ public final class Guard extends AccessibilityService {
     private int traceNext;
     private WindowManager wm;
     private WindowManager.LayoutParams coverLp;
+    private VolumeHud volumeHud;
     private View cover;
     private BitmapDrawable coverDrawable;
     private int coverGen;
@@ -262,6 +263,8 @@ public final class Guard extends AccessibilityService {
         }
         applyCoverBackground(coverBackdrop);
         if (wm != null) wm.addView(view, lp);
+        volumeHud = new VolumeHud(this, wm);
+        volumeHud.start();
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
         registerReceiver(closeDialogs, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS));
         Filter.watch(this);
@@ -271,6 +274,8 @@ public final class Guard extends AccessibilityService {
     public void onDestroy() {
         cancelRetry();
         clearPreDraw();
+        if (volumeHud != null) volumeHud.release();
+        volumeHud = null;
         handler.removeCallbacks(uncover);
         handler.removeCallbacks(launch);
         covering = false;
@@ -325,6 +330,8 @@ public final class Guard extends AccessibilityService {
         if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
         CharSequence pkg = e.getPackageName(), cls = e.getClassName();
         if (pkg == null) return;
+        // The volume HUD is our own overlay, never "what is in front": ignore it entirely.
+        if (cls != null && VolumeHud.HudView.class.getName().contentEquals(cls)) return;
         log("window " + pkg + "/" + cls);
         if (!isAmazonHomePackage(pkg)) {
             if ("com.android.systemui".contentEquals(pkg) || "android".contentEquals(pkg)) return;

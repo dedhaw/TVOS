@@ -7,7 +7,7 @@ GUARD := $(PKG)/$(PKG).Guard
 OUT ?= /tmp/tvos-screen.png
 
 .DEFAULT_GOAL := help
-.PHONY: help build connect tv-check tv-claim tv-release tv-status deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers screenshot logs clean
+.PHONY: help build connect tv-check tv-claim tv-release tv-status volume-ui-halo volume-ui-stock deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers screenshot logs clean
 
 help:
 	@echo "Halo Home (TVOS) targets:"
@@ -22,6 +22,8 @@ help:
 	@echo "  make apple-wallpapers            Install Apple animated aerials and still wallpapers via ./install-apple-wallpapers.sh"
 	@echo "  make more-wallpapers             Install 10 more stills + 3 more videos per category via ./install-more-wallpapers.sh"
 	@echo "  make fit-wallpapers [SIZE=...] [DRY_RUN=1]  Crop letterbox bars & cover-scale TV wallpapers via ./fit-wallpapers.sh"
+	@echo "  make volume-ui-stock       Bring back Fire OS's gray volume bar (Halo's glass HUD hides itself)"
+	@echo "  make volume-ui-halo        Use Halo's Liquid Glass volume HUD (deploy does this)"
 	@echo "  make screenshot [OUT=...]  Capture TV screenshot to $(OUT)"
 	@echo "  make logs                  Stream HaloHome and crash logs"
 	@echo "  make clean                 Remove halo/build"
@@ -76,6 +78,7 @@ deploy: tv-check build connect
 	$(ADB) shell settings put global alarm_manager_constants min_futurity=0
 	$(ADB) shell settings put secure screensaver_components $(PKG)/.ArtModeDream
 	$(ADB) shell settings put secure screensaver_enabled 1
+	$(ADB) shell settings put global systemui_volume_controller 0
 	@orig=$$($(ADB) shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r'); \
 	[ "$$orig" = "null" ] && orig=""; \
 	cur=$$(printf '%s' "$$orig" | tr ':' '\n' | { grep -vxF -e "$(GUARD)" -e "$(PKG)/.Guard" -e "tv.dumbtv.home/tv.dumbtv.home.Guard" -e "" || true; } | paste -sd: -); \
@@ -124,6 +127,14 @@ more-wallpapers: tv-check connect
 
 fit-wallpapers: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./fit-wallpapers.sh $(if $(SIZE),--size "$(SIZE)") $(if $(DRY_RUN),--dry-run)
+
+# Fire OS SystemUI unregisters its volume bar while this stock Android switch is 0; Halo's Guard
+# then shows the Liquid Glass volume HUD instead. Settings only: nothing on /system changes.
+volume-ui-halo: tv-check connect
+	$(ADB) shell settings put global systemui_volume_controller 0
+
+volume-ui-stock: tv-check connect
+	$(ADB) shell settings put global systemui_volume_controller 1
 
 screenshot: connect
 	@$(ADB) exec-out screencap -p | python3 -c 'import sys; d = sys.stdin.buffer.read(); i = d.find(b"\x89PNG\r\n\x1a\n"); sys.exit("error: no PNG header in screencap output") if i < 0 else open(sys.argv[1], "wb").write(d[i:])' "$(OUT)"
