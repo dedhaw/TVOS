@@ -1,7 +1,7 @@
 #!/bin/bash
 # Download a curated set of public-domain artworks from Wikimedia Commons into a
 # local cache and push them to the TV's Art Mode collection
-# (Android/data/com.halo.tvhome/files/art/).
+# (Android/data/com.halo.tvhome/files/wallpapers/art/).
 #
 # Filenames use "Title - Artist, year.jpg" so Art Mode captions read
 # "Title  ·  Artist, year". Media is never committed to this repository.
@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 CACHE="${ART_WALLPAPER_CACHE:-$HOME/.cache/halo-art-wallpapers}"
-DIR=/sdcard/Android/data/com.halo.tvhome/files/art
+DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers/art
 
 # name|url triples. All works are public domain (Wikimedia Commons).
 ART=(

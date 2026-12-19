@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 CACHE="${NATURE_WALLPAPER_CACHE:-$HOME/.cache/halo-nature-wallpapers}"
-DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers
+DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers/nature
 
 # name|url triples (public domain).
 NATURE=(

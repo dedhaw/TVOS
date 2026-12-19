@@ -67,7 +67,7 @@ if [ "$DO_VIDEOS" -eq 1 ]; then
             curl -fSL -A "TVOS-wallpaper-installer/1.0" -o "$file" "$url"
         fi
         echo "installing animated wallpaper: $name"
-        ./set-video-wallpaper.sh "$file" "$name"
+        ./set-video-wallpaper.sh --subfolder space "$file" "$name"
     done
 fi
 
@@ -86,7 +86,7 @@ if [ "$DO_STILLS" -eq 1 ]; then
     done
     if [ "${#stills[@]}" -gt 0 ]; then
         echo "installing ${#stills[@]} still wallpaper(s)..."
-        ./set-wallpaper.sh "${stills[@]}"
+        ./set-wallpaper.sh --subfolder space "${stills[@]}"
     fi
 fi
 
