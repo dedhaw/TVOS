@@ -79,6 +79,7 @@ deploy: tv-check build connect
 	$(ADB) shell settings put secure screensaver_components $(PKG)/.ArtModeDream
 	$(ADB) shell settings put secure screensaver_enabled 1
 	$(ADB) shell settings put global systemui_volume_controller 0
+	$(ADB) shell appops set $(PKG) PROJECT_MEDIA allow
 	@orig=$$($(ADB) shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r'); \
 	[ "$$orig" = "null" ] && orig=""; \
 	cur=$$(printf '%s' "$$orig" | tr ':' '\n' | { grep -vxF -e "$(GUARD)" -e "$(PKG)/.Guard" -e "tv.dumbtv.home/tv.dumbtv.home.Guard" -e "" || true; } | paste -sd: -); \

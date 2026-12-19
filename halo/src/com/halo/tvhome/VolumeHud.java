@@ -5,13 +5,14 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.LinearGradient;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
-import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,6 +23,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.widget.FrameLayout;
 
 /**
  * macOS-style Liquid Glass volume HUD, shown over every app by {@link Guard}.
@@ -31,10 +33,13 @@ import android.view.animation.OvershootInterpolator;
  * ({@code settings put global systemui_volume_controller 0}, a stock Android switch that
  * SystemUI's VolumeUI watches) and this HUD reacts to the volume-changed broadcast that
  * AudioService still sends. It only shows while that switch is 0, so there are never two bars;
- * `make restore` (or {@code make volume-ui-stock}) puts the stock bar back.
+ * `make volume-ui-stock` or `make restore` puts the stock bar back.
  *
- * The capsule lives in a TYPE_ACCESSIBILITY_OVERLAY window, so it draws over every app with no
- * extra permission. Everything is drawn by one view with preallocated paints and paths.
+ * The glass is the menus' engine: a {@link FrostDrawable} with popover {@link GlassOptics},
+ * panel washes and rims, plus the {@link LiquidGlass} refraction bake, fed the same 1/5-scale
+ * blurred snapshot the menus use: Halo's home snapshot when Halo is in front, otherwise a
+ * {@link ScreenGrab} of the app underneath. Text and glyphs flip to dark ink over bright
+ * backdrops like the menus do.
  */
 final class VolumeHud {
     static final String STOCK_UI_SETTING = "systemui_volume_controller";
@@ -42,17 +47,21 @@ final class VolumeHud {
     private static final String MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION";
     private static final String EXTRA_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE";
     private static final long HOLD_MS = 1700L;
-    private static final long SHOW_MS = 260L;
+    private static final long SHOW_MS = 280L;
     private static final long HIDE_MS = 280L;
+    static final float CAP_W = 456f, CAP_H = 56f, TOP = 60f; // dp
+    private static final float WINDOW_H = 160f; // dp: capsule + room for the overshoot
 
     private final Context context;
     private final AudioManager audio;
     private final PowerManager power;
     private final WindowManager wm;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final FrameLayout root;
     private final HudView view;
     private final Runnable hide = this::hide;
-    private boolean attached, visible, registered;
+    private boolean attached, visible, grabbing, registered, darkInk;
+    private Bitmap backdrop;
 
     private final BroadcastReceiver changes = new BroadcastReceiver() {
         @Override
@@ -67,11 +76,18 @@ final class VolumeHud {
 
     VolumeHud(Context c, WindowManager wm) {
         Ui.init(c);
+        GlassConfig.init(c.getSharedPreferences("halo", Context.MODE_PRIVATE));
         this.context = c;
         this.wm = wm;
         this.audio = c.getSystemService(AudioManager.class);
         this.power = c.getSystemService(PowerManager.class);
+        this.root = new FrameLayout(c);
+        root.setClipChildren(false);
         this.view = new HudView(c);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                Ui.dp(CAP_W), Ui.dp(CAP_H), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = Ui.dp(TOP);
+        root.addView(view, lp);
     }
 
     void start() {
@@ -93,19 +109,62 @@ final class VolumeHud {
         boolean muted = audio.isStreamMute(AudioManager.STREAM_MUSIC);
         if (!attach()) return;
         view.setLevel(cur, max, muted, visible);
-        handler.removeCallbacks(hide);
-        if (!visible) {
-            visible = true;
-            view.animate().cancel();
-            view.setVisibility(View.VISIBLE);
-            view.setAlpha(0f);
-            view.setScaleX(0.88f);
-            view.setScaleY(0.88f);
-            view.setTranslationY(-Ui.dp(14));
-            view.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                    .setDuration(SHOW_MS).setInterpolator(new OvershootInterpolator(1.4f))
-                    .withEndAction(null).start();
+        if (visible) {
+            handler.removeCallbacks(hide);
+            handler.postDelayed(hide, HOLD_MS);
+            return;
         }
+        if (grabbing) return; // appears when the backdrop capture lands
+        Bitmap home = HomeActivity.overlayBackdrop();
+        if (home != null || !ScreenGrab.ready()) {
+            applyGlass(home);
+            appear();
+            return;
+        }
+        // Capture what is under the HUD before it is visible, so the HUD never sees itself.
+        grabbing = true;
+        ScreenGrab.grab(context, frost -> {
+            grabbing = false;
+            if (!attached) return;
+            applyGlass(frost);
+            appear();
+        });
+    }
+
+    /** Builds the menus' Liquid Glass surface from {@code snap} (screen snapshot at 1/5 scale). */
+    private void applyGlass(Bitmap snap) {
+        int cl = GlassConfig.clarity();
+        Bitmap s = GlassConfig.lighterMode() ? null : snap;
+        GlassOptics optics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
+        FrostDrawable fd = new FrostDrawable(view, s, Ui.dp(CAP_H) / 2f,
+                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), optics);
+        if (s != null) fd.bakeRefractionAsync(s, optics);
+        Drawable old = view.getBackground();
+        view.setBackground(fd);
+        if (old instanceof FrostDrawable) ((FrostDrawable) old).releaseRefracted();
+        backdrop = s;
+
+        android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        int w = Ui.dp(CAP_W), h = Ui.dp(CAP_H);
+        float luma = Glass.regionLuma(s, (dm.widthPixels - w) / 2, Ui.dp(TOP), w, h,
+                dm.widthPixels, dm.heightPixels);
+        darkInk = s != null && Glass.isLightBackdrop(luma, darkInk);
+        view.setInk(darkInk);
+    }
+
+    private void appear() {
+        visible = true;
+        view.animate().cancel();
+        view.setVisibility(View.VISIBLE);
+        view.setAlpha(0f);
+        view.setScaleX(0.86f);
+        view.setScaleY(0.86f);
+        view.setTranslationY(-Ui.dp(16));
+        view.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(SHOW_MS).setInterpolator(new OvershootInterpolator(1.3f))
+                .withEndAction(null).start();
+        handler.removeCallbacks(hide);
         handler.postDelayed(hide, HOLD_MS);
     }
 
@@ -115,28 +174,40 @@ final class VolumeHud {
         view.animate().cancel();
         view.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).translationY(-Ui.dp(8))
                 .setDuration(HIDE_MS).setInterpolator(new DecelerateInterpolator(1.6f))
-                .withEndAction(() -> { if (!visible) view.setVisibility(View.INVISIBLE); })
+                .withEndAction(() -> {
+                    if (visible) return;
+                    view.setVisibility(View.INVISIBLE);
+                    // Drop the glass between bursts: the next one re-samples what's underneath.
+                    Drawable bg = view.getBackground();
+                    view.setBackground(null);
+                    if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
+                    backdrop = null;
+                })
                 .start();
     }
 
     private boolean attach() {
         if (attached) return true;
         if (wm == null) return false;
+        // Full-width window anchored at the screen origin: FrostDrawable samples the snapshot at
+        // the view's position inside its window, so window origin must equal screen origin.
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                HudView.W, HudView.H,
+                WindowManager.LayoutParams.MATCH_PARENT, Ui.dp(WINDOW_H),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = Ui.dp(40);
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.x = 0;
+        lp.y = 0;
         lp.windowAnimations = 0;
         lp.setTitle("HaloVolumeHud");
         try {
             view.setVisibility(View.INVISIBLE);
-            wm.addView(view, lp);
+            wm.addView(root, lp);
             attached = true;
         } catch (RuntimeException ex) {
             attached = false;
@@ -154,30 +225,31 @@ final class VolumeHud {
         }
         handler.removeCallbacks(hide);
         view.stop();
+        Drawable bg = view.getBackground();
+        view.setBackground(null);
+        if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
+        backdrop = null;
         if (attached && wm != null) {
             try {
-                wm.removeViewImmediate(view);
+                wm.removeViewImmediate(root);
             } catch (RuntimeException ignored) {
             }
         }
         attached = false;
         visible = false;
+        grabbing = false;
     }
 
-    /** Glass capsule: speaker glyph, liquid track, level. Allocation-free onDraw. */
+    /** Capsule content over the glass: speaker glyph, liquid track, level. Allocation-free onDraw. */
     static final class HudView extends View {
-        static final int W = Ui.dp(500), H = Ui.dp(96);
-        private static final float PAD = 22f; // dp of transparent margin so overshoot never clips
+        private static final int LIGHT = 0xFFFFFFFF, DARK = 0xE6141418;
 
         private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint trackRim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillSheen = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glyph = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint wave = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final LiquidGlassDrawable glass;
-        private final RectF capsule = new RectF();
         private final RectF trackR = new RectF();
         private final RectF fillR = new RectF();
         private final RectF arc = new RectF();
@@ -188,47 +260,43 @@ final class VolumeHud {
         private float shown; // animated 0..1 level
         private float target;
         private boolean muted;
+        private int ink = LIGHT;
         private ValueAnimator anim;
 
         HudView(Context c) {
             super(c);
             setLayerType(LAYER_TYPE_HARDWARE, null);
-            glass = new LiquidGlassDrawable(Ui.dp(26),
-                    0xB4262A30, 0x9C16181C,          // smoky glass body, a touch lighter on top
-                    0xC8FFFFFF, 0x30FFFFFF, 0x78FFFFFF, // bright top-left rim, soft bottom-right
-                    true, true);
-            track.setColor(0x33FFFFFF);
             trackRim.setStyle(Paint.Style.STROKE);
             trackRim.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
-            trackRim.setColor(0x2EFFFFFF);
-            fill.setColor(0xFFFFFFFF);
-            fillSheen.setColor(0x00FFFFFF);
-            glyph.setColor(0xFFFFFFFF);
-            wave.setColor(0xFFFFFFFF);
             wave.setStyle(Paint.Style.STROKE);
             wave.setStrokeCap(Paint.Cap.ROUND);
             wave.setStrokeWidth(Ui.dp(2.6f));
-            text.setColor(0xF2FFFFFF);
             text.setTypeface(Ui.font(600));
             text.setTextSize(Ui.dp(22));
             text.setTextAlign(Paint.Align.RIGHT);
             text.setFontFeatureSettings("tnum");
+            setInk(false);
+        }
+
+        /** Menus' adaptive ink: near-black over bright glass, white otherwise. */
+        void setInk(boolean dark) {
+            ink = dark ? DARK : LIGHT;
+            track.setColor(dark ? 0x26000000 : 0x38FFFFFF);
+            trackRim.setColor(dark ? 0x1F141418 : 0x2EFFFFFF);
+            fill.setColor(ink);
+            glyph.setColor(ink);
+            wave.setColor(ink);
+            text.setColor(ink);
+            invalidate();
         }
 
         @Override
         protected void onSizeChanged(int w, int h, int ow, int oh) {
-            float pad = Ui.dp(PAD);
-            capsule.set(pad, pad, w - pad, h - pad);
-            glass.setBounds((int) capsule.left, (int) capsule.top,
-                    (int) capsule.right, (int) capsule.bottom);
-            float cy = capsule.centerY();
-            float th = Ui.dp(9);
-            trackR.set(capsule.left + Ui.dp(78), cy - th / 2f,
-                    capsule.right - Ui.dp(76), cy + th / 2f);
-            fillSheen.setShader(new LinearGradient(0, trackR.top, 0, trackR.bottom,
-                    0x00FFFFFF, 0x40000000, Shader.TileMode.CLAMP));
+            float cy = h / 2f;
+            float th = Ui.dp(8);
+            trackR.set(Ui.dp(74), cy - th / 2f, w - Ui.dp(74), cy + th / 2f);
             // Speaker body: a small box plus a flared cone, centred at (sx, cy).
-            float sx = capsule.left + Ui.dp(30), u = Ui.dp(1);
+            float sx = Ui.dp(30), u = Ui.dp(1);
             speaker.reset();
             speaker.moveTo(sx - 9 * u, cy - 5 * u);
             speaker.lineTo(sx - 4 * u, cy - 5 * u);
@@ -275,21 +343,18 @@ final class VolumeHud {
 
         @Override
         protected void onDraw(Canvas c) {
-            glass.draw(c);
-
             float tr = trackR.height() / 2f;
             c.drawRoundRect(trackR, tr, tr, track);
             c.drawRoundRect(trackR, tr, tr, trackRim);
             if (shown > 0.001f) {
                 float right = trackR.left + Math.max(trackR.height(), trackR.width() * shown);
                 fillR.set(trackR.left, trackR.top, right, trackR.bottom);
-                fill.setAlpha(muted ? 0x66 : 0xFF);
+                fill.setAlpha(muted ? 0x66 : Color.alpha(ink));
                 c.drawRoundRect(fillR, tr, tr, fill);
-                c.drawRoundRect(fillR, tr, tr, fillSheen);
             }
 
-            float cy = capsule.centerY(), sx = capsule.left + Ui.dp(30), u = Ui.dp(1);
-            glyph.setAlpha(muted ? 0x99 : 0xFF);
+            float cy = getHeight() / 2f, sx = Ui.dp(30), u = Ui.dp(1);
+            glyph.setAlpha(muted ? 0x99 : Color.alpha(ink));
             c.drawPath(speaker, glyph);
             if (muted) {
                 wave.setAlpha(0x99);
@@ -300,13 +365,13 @@ final class VolumeHud {
                 for (int i = 0; i < 3; i++) {
                     float rad = (8 + i * 6) * u;
                     arc.set(sx + 3 * u - rad, cy - rad, sx + 3 * u + rad, cy + rad);
-                    wave.setAlpha(i < waves ? 0xFF : 0x40);
+                    wave.setAlpha(i < waves ? Color.alpha(ink) : 0x40);
                     c.drawArc(arc, -48, 96, false, wave);
                 }
             }
 
             float baseline = cy - (text.descent() + text.ascent()) / 2f;
-            c.drawText(digits, 0, digitCount, capsule.right - Ui.dp(26), baseline, text);
+            c.drawText(digits, 0, digitCount, getWidth() - Ui.dp(26), baseline, text);
         }
     }
 }

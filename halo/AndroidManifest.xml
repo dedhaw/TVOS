@@ -50,6 +50,15 @@
             android:excludeFromRecents="true"
             android:screenOrientation="landscape" />
 
+        <!-- Invisible: fetches the screen-capture token for the volume HUD's glass (approved
+             silently via the PROJECT_MEDIA app-op that `make deploy` grants). -->
+        <activity
+            android:name=".ScreenGrab$Request"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".InputActivity"
             android:exported="false"

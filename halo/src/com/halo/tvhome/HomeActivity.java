@@ -355,6 +355,8 @@ public class HomeActivity extends Activity
         syncVideo();
         ensureBackdropVisible();
         markSnapDirty();
+        // Volume HUD glass over other apps needs a capture token; fetched silently, once.
+        ui.postDelayed(() -> { if (inFront) ScreenGrab.ensure(this); }, 1200L);
         boolean animate = pendingReturnAnim || Guard.isCovering();
         pendingReturnAnim = false;
         scheduleHomeReveal(animate);
@@ -2692,6 +2694,16 @@ public class HomeActivity extends Activity
     };
 
     /** A small blurred picture of the screen as it is now, for frosted panels to sit on. */
+    /**
+     * The menus' blurred home snapshot for overlays outside this activity (the volume HUD), or
+     * null when Halo is not in front. Main thread; the caller owns the returned bitmap.
+     */
+    static Bitmap overlayBackdrop() {
+        HomeActivity a = current;
+        if (a == null || !inFront || a.root == null || a.isFinishing()) return null;
+        return a.snapshotBlurred();
+    }
+
     private Bitmap snapshotBlurred() {
         boolean liveVideo = videoBg != null && videoBg.isRendering();
         Bitmap cached = cachedSnap;
