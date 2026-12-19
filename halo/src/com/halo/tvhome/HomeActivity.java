@@ -86,6 +86,8 @@ public class HomeActivity extends Activity
     private static final int LIVE_GLASS_W = 240, LIVE_GLASS_H = 135;
     private static final long LIVE_GLASS_INTERVAL_MS = 100L;
     private static final long LIVE_GLASS_KEY_PAUSE_MS = 80L;
+    private static final int[] LIVE_BLUR_RADIUS = {4, 3, 2, 2, 1};
+    private static final int[] LIVE_BLUR_PASSES = {3, 2, 2, 1, 1};
     private final java.util.concurrent.ExecutorService liveGlassWorker =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "halo-live-glass");
@@ -742,8 +744,10 @@ public class HomeActivity extends Activity
                 focusFirst();
             }
             @Override public void onGlassChanged() {
+                FrostDrawable.clearBakedCache();
                 rebuildGlass();
                 for (AppTile t : tiles.values()) t.refreshGlassStyle();
+                refreshOpenOverlayBackdrops();
                 if (GlassConfig.lighterMode()) stopLiveVideoGlass(true);
                 else if (videoBg != null && videoBg.isRendering()) startLiveVideoGlass();
                 updateAdaptiveContrast(videoBg != null && videoBg.isRendering() && liveFrontBuf != null && !liveFrontBuf.isRecycled() ? liveFrontBuf : wallpaper);
@@ -1461,35 +1465,35 @@ public class HomeActivity extends Activity
     }
 
     private void refreshOpenOverlayBackdrops() {
-        boolean anyOpen = (wallpaperPicker != null && wallpaperPicker.isOpen())
-                || (homeSettings != null && homeSettings.isOpen())
-                || (dropdown != null && dropdown.isOpen())
-                || (sidebar != null && sidebar.isOpen())
-                || (spotlight != null && spotlight.isOpen())
-                || (weatherPanel != null && weatherPanel.isOpen())
+        if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
+            Bitmap s = snapshotBlurred();
+            if (s != null) wallpaperPicker.refreshBackdrop(s);
+        }
+        if (homeSettings != null && homeSettings.isOpen()) {
+            Bitmap s = snapshotBlurred();
+            if (s != null) homeSettings.refreshBackdrop(s);
+        }
+        if (dropdown != null && dropdown.isOpen()) {
+            Bitmap s = snapshotBlurred();
+            if (s != null) dropdown.refreshBackdrop(s);
+        }
+        if (sidebar != null && sidebar.isOpen()) {
+            Bitmap s = snapshotBlurred();
+            if (s != null) sidebar.refreshBackdrop(s);
+        }
+        if (spotlight != null && spotlight.isOpen()) {
+            Bitmap s = snapshotBlurred();
+            if (s != null) spotlight.refreshBackdrop(s);
+        }
+        boolean anyLiveOnly = (weatherPanel != null && weatherPanel.isOpen())
                 || (menu != null && menu.isOpen())
                 || (appMenu != null && appMenu.isOpen())
                 || (iconPicker != null && iconPicker.isOpen());
-        if (!anyOpen) return;
+        if (!anyLiveOnly) return;
         Bitmap snap = snapshotBlurred();
         if (snap == null) return;
         Bitmap prevSnap = overlayTransitionSnap;
         overlayTransitionSnap = snap;
-        if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
-            wallpaperPicker.updateLiveBackdrop(snap);
-        }
-        if (homeSettings != null && homeSettings.isOpen()) {
-            homeSettings.updateLiveBackdrop(snap);
-        }
-        if (dropdown != null && dropdown.isOpen()) {
-            dropdown.updateLiveBackdrop(snap);
-        }
-        if (sidebar != null && sidebar.isOpen()) {
-            sidebar.updateLiveBackdrop(snap);
-        }
-        if (spotlight != null && spotlight.isOpen()) {
-            spotlight.updateLiveBackdrop(snap);
-        }
         if (weatherPanel != null && weatherPanel.isOpen()) {
             weatherPanel.updateLiveBackdrop(snap);
         }
@@ -1692,7 +1696,10 @@ public class HomeActivity extends Activity
                         ui.post(() -> liveGlassInFlight = false);
                         return;
                     }
-                    Art.blurInPlace(work, 2, 2);
+                    int step = Math.max(1, Math.min(5, GlassConfig.clarity()));
+                    int blurRadius = LIVE_BLUR_RADIUS[step - 1];
+                    int blurPasses = LIVE_BLUR_PASSES[step - 1];
+                    Art.blurInPlace(work, blurRadius, blurPasses);
                     ui.post(() -> {
                         liveGlassInFlight = false;
                         if (!liveGlassRunning || gen != liveGlassGen || isDestroyed() || isFinishing()
