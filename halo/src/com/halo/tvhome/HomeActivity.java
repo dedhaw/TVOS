@@ -106,6 +106,17 @@ public class HomeActivity extends Activity
     private ImageView weatherIcon;
     private TextView weatherTemp;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Splash splash;
+    /** Once per process: the boot splash shows on the first HomeActivity after power-on. */
+    private static boolean bootSplashShown;
+    private final BroadcastReceiver screenPower = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            if (splash == null) return;
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) splash.cover();
+            else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) splash.show(Splash.WAKE_HOLD_MS);
+        }
+    };
     private final Runnable weatherTick = new Runnable() {
         @Override
         public void run() {
@@ -173,6 +184,10 @@ public class HomeActivity extends Activity
         fx = new SoundFx(this, prefs);
         repo = new AppRepo(this, prefs, Ui.dp(GridPanel.TILE_W * GridPanel.FOCUS_SCALE), Ui.dp(GridPanel.TILE_H * GridPanel.FOCUS_SCALE));
         buildViews();
+        if (!bootSplashShown) {
+            bootSplashShown = true;
+            splash.show(Splash.BOOT_HOLD_MS);
+        }
         LiquidGlass.warmup();
         decorFocusListener = (oldFocus, newFocus) -> {
             if (oldFocus != null && newFocus != null && oldFocus != newFocus && fx != null) fx.focus();
@@ -193,6 +208,9 @@ public class HomeActivity extends Activity
         tf.addAction(Intent.ACTION_TIME_CHANGED);
         tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(ticks, tf);
+        IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        sf.addAction(Intent.ACTION_SCREEN_ON);
+        registerReceiver(screenPower, sf);
     }
 
     @Override
@@ -218,6 +236,8 @@ public class HomeActivity extends Activity
         }
         unregisterReceiver(packages);
         unregisterReceiver(ticks);
+        unregisterReceiver(screenPower);
+        if (splash != null) splash.hideNow();
         if (fx != null) fx.release();
         if (appStore != null) appStore.release();
         if (wallpaperPicker != null) wallpaperPicker.release();
@@ -842,6 +862,8 @@ public class HomeActivity extends Activity
             updateGlassFocusLight(newV);
         };
         root.getViewTreeObserver().addOnGlobalFocusChangeListener(rootFocusListener);
+        splash = new Splash(this);
+        root.addView(splash, match());
         setContentView(root);
     }
 
