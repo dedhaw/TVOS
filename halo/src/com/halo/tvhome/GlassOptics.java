@@ -291,18 +291,41 @@ final class GlassOptics {
         return a + (b - a) * t;
     }
 
+    private static void applyBendMode(Builder b, BendMode mode,
+            float edgeRefract, float edgeDepth,
+            float bezelRefract, float radialRefract, float rimShine) {
+        if (mode == BendMode.BEZEL) {
+            b.refraction(bezelRefract)
+                    .bendDepth(0.42f)
+                    .rimShine(rimShine);
+        } else if (mode == BendMode.RADIAL) {
+            b.refraction(radialRefract)
+                    .bendDepth(0.70f)
+                    .bendCurve(9.0f);
+        } else {
+            b.refraction(edgeRefract)
+                    .bendDepth(edgeDepth)
+                    .bendCurve(1.6f);
+        }
+    }
+
     static GlassOptics clearPill(int clarity, boolean dispersion, boolean mirror) {
         int step = clampStep(clarity);
         float t = (step - 1) / 4f;
         BendMode mode = GlassConfig.bendMode();
+        float disp = dispersion
+                ? (mode == BendMode.BEZEL ? 0.55f : lerp(0.20f, 0.32f, t))
+                : 0f;
         Builder b = new Builder()
                 .bendMode(mode)
                 .clearPill(true)
-                .frost(lerp(0.10f, 0.04f, t))
-                .blurPx(0f)
+                .frost(lerp(0.24f, 0.04f, t))
+                .blurPx((6 - step) * 1.4f * Ui.density)
+                .frostMix(lerp(0.68f, 0.22f, t))
                 .saturation(GlassConfig.saturation(step))
-                .clearBlur(lerp(0.25f, 0.05f, t))
-                .clearBlurEdge(lerp(1.6f, 1.0f, t))
+                .clearBlur(lerp(0.55f, 0.05f, t))
+                .clearBlurEdge(lerp(1.8f, 1.0f, t))
+                .dispersion(disp)
                 .rim(1.15f)
                 .fresnel(1.2f)
                 .inner(0.95f)
@@ -312,24 +335,7 @@ final class GlassOptics {
                 .tintColor(0x181C28)
                 .borderColor(0xFFFFFF)
                 .borderAlpha(0.38f);
-
-        if (mode == BendMode.BEZEL) {
-            b.refraction(2.0f)
-                    .bendDepth(0.42f)
-                    .dispersion(dispersion ? 0.65f : 0f)
-                    .rimShine(0.72f);
-        } else if (mode == BendMode.RADIAL) {
-            b.refraction(0.95f)
-                    .bendDepth(0.72f)
-                    .bendCurve(9.5f)
-                    .blurPx(1.2f * (6 - step) / 5f)
-                    .dispersion(dispersion ? 0.16f : 0f);
-        } else {
-            b.refraction(lerp(1.05f, 1.25f, t))
-                    .bendCurve(1.6f)
-                    .bendDepth(1.0f)
-                    .dispersion(dispersion ? lerp(0.18f, 0.28f, t) : 0f);
-        }
+        applyBendMode(b, mode, lerp(1.0f, 1.2f, t), 1.0f, 1.85f, 0.95f, 0.68f);
         return b.build();
     }
 
@@ -354,20 +360,7 @@ final class GlassOptics {
                 .borderColor(0xFFFFFF)
                 .borderAlpha(0.42f)
                 .outlineAlpha(0.17f);
-
-        if (mode == BendMode.BEZEL) {
-            b.refraction(1.85f)
-                    .bendDepth(0.42f)
-                    .rimShine(0.65f);
-        } else if (mode == BendMode.RADIAL) {
-            b.refraction(0.95f)
-                    .bendDepth(0.70f)
-                    .bendCurve(9.0f);
-        } else {
-            b.refraction(1.0f)
-                    .bendDepth(1.0f)
-                    .bendCurve(1.6f);
-        }
+        applyBendMode(b, mode, 1.0f, 1.0f, 1.85f, 0.95f, 0.65f);
         return b.build();
     }
 
@@ -384,28 +377,16 @@ final class GlassOptics {
                 .outlineColor(0x000000)
                 .outlineAlpha(0.17f)
                 .outlineWidthPx(0.5f * Ui.density)
-                .saturation(1.5f)
-                .frost(lerp(0.58f, 0.26f, t))
-                .blurPx((6 - step) * 2.2f * Ui.density)
-                .dispersion(dispersion ? 0.12f : 0f)
-                .rim(0.85f)
-                .caustic(0.85f)
-                .mirror(mirror ? 0.75f : 0f);
-
-        if (mode == BendMode.RADIAL) {
-            b.refraction(0.9f)
-                    .bendDepth(0.7f)
-                    .bendCurve(12f);
-        } else if (mode == BendMode.BEZEL) {
-            b.refraction(1.45f)
-                    .bendDepth(0.38f)
-                    .bendCurve(1.6f)
-                    .rimShine(0.45f);
-        } else {
-            b.refraction(0.9f)
-                    .bendDepth(0.75f)
-                    .bendCurve(1.8f);
-        }
+                .saturation(GlassConfig.saturation(step))
+                .frost(lerp(0.34f, 0.10f, t))
+                .blurPx((6 - step) * 1.8f * Ui.density)
+                .frostMix(lerp(0.76f, 0.34f, t))
+                .dispersion(dispersion ? lerp(0.20f, 0.32f, t) : 0f)
+                .rim(1.05f)
+                .fresnel(1.2f)
+                .caustic(1.1f)
+                .mirror(mirror ? 1.0f : 0f);
+        applyBendMode(b, mode, 1.0f, 0.95f, 1.80f, 0.95f, 0.60f);
         return b.build();
     }
 
@@ -415,33 +396,21 @@ final class GlassOptics {
         BendMode mode = GlassConfig.bendMode();
         Builder b = new Builder()
                 .bendMode(mode)
-                .frost(lerp(0.46f, 0.18f, t))
-                .blurPx((6 - step) * 1.9f * Ui.density)
-                .frostMix(lerp(0.82f, 0.48f, t))
+                .frost(lerp(0.32f, 0.08f, t))
+                .blurPx((6 - step) * 1.8f * Ui.density)
+                .frostMix(lerp(0.76f, 0.32f, t))
                 .saturation(GlassConfig.saturation(step))
-                .dispersion(dispersion ? 0.16f : 0f)
-                .rim(1.0f)
-                .inner(1.0f)
-                .reflection(0.85f)
-                .caustic(1.0f)
-                .mirror(mirror ? 0.85f : 0f)
+                .dispersion(dispersion ? lerp(0.20f, 0.32f, t) : 0f)
+                .rim(1.1f)
+                .fresnel(1.25f)
+                .inner(1.05f)
+                .reflection(0.9f)
+                .caustic(1.15f)
+                .mirror(mirror ? 1.0f : 0f)
                 .tintColor(0x1E2230)
                 .borderColor(0xFFFFFF)
                 .borderAlpha(0.42f);
-
-        if (mode == BendMode.BEZEL) {
-            b.refraction(1.65f)
-                    .bendDepth(0.40f)
-                    .rimShine(0.55f);
-        } else if (mode == BendMode.RADIAL) {
-            b.refraction(0.95f)
-                    .bendDepth(0.72f)
-                    .bendCurve(10f);
-        } else {
-            b.refraction(1.0f)
-                    .bendDepth(0.90f)
-                    .bendCurve(1.6f);
-        }
+        applyBendMode(b, mode, 1.0f, 1.0f, 1.85f, 0.95f, 0.65f);
         return b.build();
     }
 
@@ -451,31 +420,20 @@ final class GlassOptics {
         BendMode mode = GlassConfig.bendMode();
         Builder b = new Builder()
                 .bendMode(mode)
-                .frost(lerp(0.54f, 0.26f, t))
-                .blurPx((6 - step) * 2.4f * Ui.density)
+                .frost(lerp(0.38f, 0.12f, t))
+                .blurPx((6 - step) * 2.0f * Ui.density)
+                .frostMix(lerp(0.78f, 0.34f, t))
                 .saturation(GlassConfig.saturation(step))
-                .dispersion(dispersion ? 0.12f : 0f)
+                .dispersion(dispersion ? lerp(0.20f, 0.32f, t) : 0f)
                 .tintColor(0xDCE0EA)
                 .surfaceColor(0xD8DCE6)
                 .borderColor(0xFFFFFF)
                 .borderAlpha(0.50f)
-                .mirror(mirror ? 0.65f : 0f)
-                .rim(0.9f)
-                .caustic(0.75f);
-
-        if (mode == BendMode.BEZEL) {
-            b.refraction(1.40f)
-                    .bendDepth(0.36f)
-                    .rimShine(0.40f);
-        } else if (mode == BendMode.RADIAL) {
-            b.refraction(0.85f)
-                    .bendDepth(0.65f)
-                    .bendCurve(10f);
-        } else {
-            b.refraction(0.85f)
-                    .bendDepth(0.80f)
-                    .bendCurve(1.8f);
-        }
+                .mirror(mirror ? 1.0f : 0f)
+                .rim(1.1f)
+                .fresnel(1.2f)
+                .caustic(1.1f);
+        applyBendMode(b, mode, 1.0f, 0.95f, 1.80f, 0.95f, 0.60f);
         return b.build();
     }
 
@@ -483,11 +441,12 @@ final class GlassOptics {
         int step = clampStep(clarity);
         float t = (step - 1) / 4f;
         return new Builder()
-                .bendMode(BendMode.EDGE)
-                .frost(lerp(0.52f, 0.24f, t))
-                .blurPx((6 - step) * 2.8f * Ui.density)
+                .bendMode(GlassConfig.bendMode())
+                .frost(lerp(0.42f, 0.14f, t))
+                .blurPx((6 - step) * 2.2f * Ui.density)
+                .saturation(GlassConfig.saturation(step))
                 .refraction(0.25f)
-                .dispersion(0f)
+                .dispersion(GlassConfig.dispersion() ? lerp(0.10f, 0.18f, t) : 0f)
                 .rim(0f)
                 .bevel(0f)
                 .fresnel(0f)
