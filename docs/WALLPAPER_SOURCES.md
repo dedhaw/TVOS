@@ -48,3 +48,50 @@ stills are converted locally; nothing is committed to this repository.
 NASA SVS says its visualizations are public domain unless an item is marked otherwise; some
 videos have licensed music. Check the individual item page before redistribution. Source files
 stay outside this repository; the ffmpeg import path removes audio.
+
+## High-resolution NASA assets (local install)
+
+```sh
+./install-highres-wallpapers.sh [--videos] [--stills]
+```
+
+Downloads NASA SVS assets into `~/.cache/halo-highres-wallpapers/` and installs them for
+personal use on the TV:
+
+- **Earthrise 4K** (`earthrise_2160p30.mp4`, ~96 MB) — a slow lunar-orbit visualization; transcoded to 1080p H.264.
+- **ISS Red Camera 4K** (`iss_red_camera_2015_3840x1920.mp4`, ~152 MB) — 3840×1920 view from the ISS; transcoded to 1080p H.264.
+- **Earth at Night** (`a000556.mp4`, ~5 MB) — 1080p regional orbit animation.
+- **ISS View of Earth 4K** (`ISS_View_of_Planet_Earth_2160p.mp4`, ~113 MB) — 3840×2160 view from the ISS; transcoded to 1080p H.264.
+- **Earthrise** still (`earthrise-2400.jpg`, 2400px) and **ISS Red Camera** still
+  (`iss_red_camera_2015_print.jpg`, 3840×1920) — converted to 1920px JPEG.
+
+The last animated wallpaper installed becomes the background.
+
+## Art Mode collection (public-domain art)
+
+```sh
+./install-art-wallpapers.sh
+```
+
+Downloads public-domain masterpieces from Wikimedia Commons into
+`~/.cache/halo-art-wallpapers/` and pushes them to the TV's Art Mode collection
+(`Android/data/com.halo.tvhome/files/art/`). Filenames use "Title - Artist, year.jpg" so Art Mode
+captions read "Title · Artist, year". Current collection: The Great Wave (Hokusai), The Starry Night
+(Van Gogh), The Scream (Munch), Girl with a Pearl Earring (Vermeer), The Persistence of Memory
+(Dalí), Water Lilies (Monet), The Kiss (Klimt), Wanderer above the Sea of Fog (Friedrich), The Night
+Watch (Rembrandt), Sunflowers (Van Gogh), Mona Lisa (Leonardo da Vinci), The Birth of Venus
+(Botticelli), The Thinker (Rodin), The Last Supper (Leonardo da Vinci), The Creation of Adam
+(Michelangelo) and The Garden of Earthly Delights (Bosch). Sources are 2560–3840px; Art Mode decodes at up to 1920px
+(native resolution).
+
+## Nature scenes (local install)
+
+```sh
+./install-nature-wallpapers.sh
+```
+
+Downloads public-domain nature photos from Wikimedia Commons into
+`~/.cache/halo-nature-wallpapers/` and pushes them to the wallpaper collection
+(`Android/data/com.halo.tvhome/files/wallpapers/`). Sources are 3840px+ so they downsample cleanly
+to the TV's 1920×1080: Northern Lights over Mývatn, Iceland; Half Dome, Yosemite; Glacier Point over
+Yosemite Valley; Tunnel View, Yosemite Valley; and Valley View, Yosemite.

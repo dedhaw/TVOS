@@ -1,0 +1,123 @@
+#!/bin/bash
+# Re-fit every wallpaper on the TV so it fills the screen, on any TV size.
+#
+# Videos are letterbox-cropped (baked-in black bars are removed) and cover-scaled to the
+# target resolution; stills are cover-scaled to the same. Run this after connecting to a
+# new TV, or whenever the TV's resolution changes.
+#
+# Usage: ./fit-wallpapers.sh [--size WIDTHxHEIGHT] [--dry-run]
+#   --size WIDTHxHEIGHT   target resolution (default: the TV's current size via adb)
+#   --dry-run             report what would be done without pushing anything
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+ADB=(adb)
+if [ -n "${ADB_SERIAL:-}" ]; then
+    ADB+=(-s "$ADB_SERIAL")
+elif [ -n "${ANDROID_SERIAL:-}" ]; then
+    ADB+=(-s "$ANDROID_SERIAL")
+fi
+
+SIZE=""
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --size) SIZE="$2"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help)
+            grep '^#' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "error: unknown option: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+# Resolve the target size from the TV (override size, e.g. 1920x1080).
+if [ -z "$SIZE" ]; then
+    SIZE="$("${ADB[@]}" shell wm size 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1)"
+fi
+if [ -z "$SIZE" ]; then
+    echo "error: could not resolve the TV size (pass --size WIDTHxHEIGHT)" >&2
+    exit 1
+fi
+TARGET_W="${SIZE%x*}"
+TARGET_H="${SIZE#*x}"
+echo "target size: ${TARGET_W}x${TARGET_H}"
+
+DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers
+
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# ---- stills ------------------------------------------------------------------
+"${ADB[@]}" shell ls "$DIR" | while IFS= read -r name; do
+    case "$name" in
+        *.jpg|*.jpeg|*.png|*.webp) ;;
+        *) continue ;;
+    esac
+    echo "still: $name"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo "  (dry-run) would cover-resize to ${TARGET_W}x${TARGET_H}"
+        continue
+    fi
+    "${ADB[@]}" pull "$DIR/$name" "$TMP_DIR/src" >/dev/null
+    sips -s format jpeg -s formatOptions 88 --resampleWidth "$TARGET_W" "$TMP_DIR/src" --out "$TMP_DIR/out.jpg" >/dev/null
+    h=$(sips -g pixelHeight "$TMP_DIR/out.jpg" | awk '/pixelHeight/{print $2}')
+    if [ "$h" -gt "$TARGET_H" ]; then
+        sips -c "$TARGET_H" "$TARGET_W" "$TMP_DIR/out.jpg" >/dev/null
+    fi
+    "${ADB[@]}" push "$TMP_DIR/out.jpg" "$DIR/${name%.*}.jpg" >/dev/null && echo "  pushed ${name%.*}.jpg"
+done
+
+# ---- videos ------------------------------------------------------------------
+"${ADB[@]}" shell ls "$DIR" | while IFS= read -r name; do
+    case "$name" in
+        *.mp4|*.mov) ;;
+        *) continue ;;
+    esac
+    echo "video: $name"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo "  (dry-run) would letterbox-crop and cover-scale to ${TARGET_W}x${TARGET_H}"
+        continue
+    fi
+    "${ADB[@]}" pull "$DIR/$name" "$TMP_DIR/src.mp4" >/dev/null
+    read SRC_W SRC_H CROP_TOP CROP_H < <(python3 - "$TMP_DIR/src.mp4" << 'PY'
+import subprocess, sys
+video = sys.argv[1]
+info = subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=p=0",video]).decode().strip()
+w, h = map(int, info.split(","))
+dur = float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",video]).decode().strip())
+ts = 0.5 * dur
+raw = subprocess.check_output(["ffmpeg","-y","-v","error","-i",video,"-ss",str(ts),"-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","-"])
+if len(raw) != w*h*3:
+    print(f"{w} {h} 0 {h}")
+    sys.exit(0)
+rows = []
+for y in range(h):
+    row = raw[y*w*3:(y+1)*w*3]
+    avg = sum(row[0::3]) // w
+    rows.append((y, avg))
+content = [y for y, a in rows if a > 8]
+if not content:
+    print(f"{w} {h} 0 {h}")
+    sys.exit(0)
+top, bottom = min(content), max(content)
+print(f"{w} {h} {top} {bottom-top+1}")
+PY
+)
+    if [ -z "$CROP_TOP" ] || [ -z "$CROP_H" ] || [ "$CROP_H" -lt 1 ]; then
+        CROP_TOP=0
+        CROP_H="$SRC_H"
+    fi
+    FILTER="crop=${SRC_W}:${CROP_H}:0:${CROP_TOP},scale=${TARGET_W}:${TARGET_H}:force_original_aspect_ratio=increase,crop=${TARGET_W}:${TARGET_H}"
+    ffmpeg -y -v error -i "$TMP_DIR/src.mp4" -an -c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p \
+        -vf "$FILTER" -movflags +faststart "$TMP_DIR/out.mp4"
+    "${ADB[@]}" push "$TMP_DIR/out.mp4" "$DIR/$name" >/dev/null && echo "  pushed $name"
+done
+
+echo "done"
