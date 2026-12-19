@@ -60,8 +60,10 @@ final class VolumeHud {
     private final FrameLayout root;
     private final HudView view;
     private final Runnable hide = this::hide;
-    private boolean attached, visible, grabbing, registered, darkInk;
+    private boolean attached, visible, grabbing, registered, darkInk, liveInput;
     private Bitmap backdrop;
+    /** The HUD Guard is running, for HomeActivity's live glass loop. Main thread only. */
+    private static VolumeHud active;
 
     private final BroadcastReceiver changes = new BroadcastReceiver() {
         @Override
@@ -96,6 +98,24 @@ final class VolumeHud {
         f.addAction(MUTE_CHANGED);
         context.registerReceiver(changes, f, null, handler);
         registered = true;
+        active = this;
+    }
+
+    /**
+     * From HomeActivity's live glass loop (video wallpaper): the menus' live snapshot, non-owning.
+     * Keeps the visible HUD's glass moving with the video, exactly like the open menus.
+     */
+    static void dispatchLiveBackdrop(Bitmap live) {
+        VolumeHud h = active;
+        if (h != null) h.updateLiveBackdrop(live);
+    }
+
+    private void updateLiveBackdrop(Bitmap live) {
+        if (!visible || liveInput || live == null || live.isRecycled()) return;
+        if (!(view.getBackground() instanceof FrostDrawable)) return;
+        ((FrostDrawable) view.getBackground()).updateLiveSnapshot(live);
+        updateInk(live);
+        view.invalidate();
     }
 
     /** True when SystemUI's own volume bar is switched off, i.e. Halo should draw one. */
@@ -109,15 +129,31 @@ final class VolumeHud {
         boolean muted = audio.isStreamMute(AudioManager.STREAM_MUSIC);
         if (!attach()) return;
         view.setLevel(cur, max, muted, visible);
+        boolean live = HomeActivity.liveInputBehindOverlay();
         if (visible) {
             handler.removeCallbacks(hide);
             handler.postDelayed(hide, HOLD_MS);
+            // Keep the glass in step with what's behind it on every press of a burst.
+            if (live != liveInput) {
+                applyGlass(live ? null : HomeActivity.overlayBackdrop(), live);
+            } else if (!live) {
+                Bitmap home = HomeActivity.overlayBackdrop();
+                if (home != null) {
+                    backdrop = home;
+                    updateLiveBackdrop(home);
+                }
+            }
             return;
         }
         if (grabbing) return; // appears when the backdrop capture lands
+        if (live) {
+            applyGlass(null, true);
+            appear();
+            return;
+        }
         Bitmap home = HomeActivity.overlayBackdrop();
         if (home != null || !ScreenGrab.ready()) {
-            applyGlass(home);
+            applyGlass(home, false);
             appear();
             return;
         }
@@ -126,31 +162,53 @@ final class VolumeHud {
         ScreenGrab.grab(context, frost -> {
             grabbing = false;
             if (!attached) return;
-            applyGlass(frost);
+            applyGlass(frost, false);
             appear();
         });
     }
 
-    /** Builds the menus' Liquid Glass surface from {@code snap} (screen snapshot at 1/5 scale). */
-    private void applyGlass(Bitmap snap) {
+    /**
+     * Builds the menus' Liquid Glass surface from {@code snap} (screen snapshot at 1/5 scale).
+     * Over live HDMI ({@code liveInput}) there is nothing to sample, so it uses the same
+     * translucent live glass as InputsController's pills.
+     */
+    private void applyGlass(Bitmap snap, boolean liveInput) {
+        this.liveInput = liveInput;
         int cl = GlassConfig.clarity();
-        Bitmap s = GlassConfig.lighterMode() ? null : snap;
+        boolean lighter = GlassConfig.lighterMode();
+        Bitmap s = (lighter || liveInput) ? null : snap;
+        int washTop, washBottom;
+        if (liveInput) {
+            washTop = lighter ? 0xC80C1018 : 0x52121620;
+            washBottom = lighter ? 0xD80A0E16 : 0x620E121C;
+        } else {
+            washTop = GlassConfig.panelWashTop(cl);
+            washBottom = GlassConfig.panelWashBottom(cl);
+        }
         GlassOptics optics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
-        FrostDrawable fd = new FrostDrawable(view, s, Ui.dp(CAP_H) / 2f,
-                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
+        FrostDrawable fd = new FrostDrawable(view, s, Ui.dp(CAP_H) / 2f, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), optics);
         if (s != null) fd.bakeRefractionAsync(s, optics);
         Drawable old = view.getBackground();
         view.setBackground(fd);
         if (old instanceof FrostDrawable) ((FrostDrawable) old).releaseRefracted();
         backdrop = s;
+        darkInk = false;
+        updateInk(s);
+    }
 
-        android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
-        int w = Ui.dp(CAP_W), h = Ui.dp(CAP_H);
-        float luma = Glass.regionLuma(s, (dm.widthPixels - w) / 2, Ui.dp(TOP), w, h,
-                dm.widthPixels, dm.heightPixels);
-        darkInk = s != null && Glass.isLightBackdrop(luma, darkInk);
-        view.setInk(darkInk);
+    /** Menus' adaptive ink: dark text only over a bright sampled backdrop (never over live HDMI). */
+    private void updateInk(Bitmap s) {
+        boolean dark = false;
+        if (s != null && !s.isRecycled() && !liveInput) {
+            android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
+            int w = Ui.dp(CAP_W), h = Ui.dp(CAP_H);
+            float luma = Glass.regionLuma(s, (dm.widthPixels - w) / 2, Ui.dp(TOP), w, h,
+                    dm.widthPixels, dm.heightPixels);
+            dark = Glass.isLightBackdrop(luma, darkInk);
+        }
+        darkInk = dark;
+        view.setInk(dark);
     }
 
     private void appear() {
@@ -216,6 +274,7 @@ final class VolumeHud {
     }
 
     void release() {
+        if (active == this) active = null;
         if (registered) {
             try {
                 context.unregisterReceiver(changes);

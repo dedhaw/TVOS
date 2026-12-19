@@ -797,9 +797,13 @@ public final class InputActivity extends Activity {
         }
     }
 
+    /** True while this full-screen HDMI input is visible (read by the volume HUD's glass). */
+    static volatile boolean showing;
+
     @Override
     protected void onResume() {
         super.onResume();
+        showing = true;
         String currentWall = Scenery.resolveName(this,
                 prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
         if (loadedWallpaper != null && !loadedWallpaper.equals(currentWall)) {
@@ -818,6 +822,7 @@ public final class InputActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     protected void onStop() {
+        showing = false;
         cancelPreviewTune();
         ui.removeCallbacks(noSignal);
         ui.removeCallbacks(hideFullName);

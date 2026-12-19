@@ -1796,6 +1796,7 @@ public class HomeActivity extends Activity
                             if (iconPicker != null && iconPicker.isOpen()) {
                                 iconPicker.updateLiveBackdrop(liveFrontBuf);
                             }
+                            VolumeHud.dispatchLiveBackdrop(liveFrontBuf);
                         }
                         updateAdaptiveContrast(liveFrontBuf);
                         if (liveGlassRunning) {
@@ -2701,7 +2702,20 @@ public class HomeActivity extends Activity
     static Bitmap overlayBackdrop() {
         HomeActivity a = current;
         if (a == null || !inFront || a.root == null || a.isFinishing()) return null;
+        // TV inputs: the cached home snapshot is the old wallpaper, not what's on screen.
+        if (a.inputsActive) return null;
         return a.snapshotBlurred();
+    }
+
+    /**
+     * True when live HDMI video is behind overlays (TV inputs here, or the full-screen
+     * InputActivity). TvView can't be sampled, so overlays use InputsController's translucent
+     * live glass there instead of a snapshot.
+     */
+    static boolean liveInputBehindOverlay() {
+        if (InputActivity.showing) return true;
+        HomeActivity a = current;
+        return a != null && inFront && a.inputsActive && a.inputsLive;
     }
 
     private Bitmap snapshotBlurred() {
