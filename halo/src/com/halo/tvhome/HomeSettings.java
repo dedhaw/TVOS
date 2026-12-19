@@ -24,6 +24,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -198,8 +199,6 @@ final class HomeSettings extends FrameLayout {
         LinearLayout paneFrame = new LinearLayout(c);
         paneFrame.setOrientation(LinearLayout.VERTICAL);
         paneFrame.setPadding(Ui.dp(12), Ui.dp(26), Ui.dp(26), Ui.dp(52));
-        paneFrame.setClipChildren(false);
-        paneFrame.setClipToPadding(false);
         LayoutParams paneLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
         paneLp.leftMargin = Ui.dp(204);
         backdrop.addView(paneFrame, paneLp);
@@ -223,7 +222,10 @@ final class HomeSettings extends FrameLayout {
         paneFrame.addView(paneHint, hintLp);
 
         scroller = new ScrollView(c);
-        scroller.setClipToPadding(false);
+        scroller.setClipChildren(true);
+        scroller.setClipToPadding(true);
+        scroller.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        scroller.setClipToOutline(true);
         scroller.setFillViewport(true);
         LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(-1, 0, 1f);
         scLp.topMargin = Ui.dp(10);
@@ -231,7 +233,7 @@ final class HomeSettings extends FrameLayout {
 
         paneCards = new LinearLayout(c);
         paneCards.setOrientation(LinearLayout.VERTICAL);
-        paneCards.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(12));
+        paneCards.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(14));
         paneCards.setClipChildren(false);
         paneCards.setClipToPadding(false);
         scroller.addView(paneCards, new ScrollView.LayoutParams(-1, -2));

@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -256,8 +257,7 @@ final class AppStoreOverlay extends FrameLayout {
         // Right storefront canvas
         paneFrame = new LinearLayout(c);
         paneFrame.setOrientation(LinearLayout.VERTICAL);
-        paneFrame.setPadding(Ui.dp(26), Ui.dp(26), Ui.dp(28), Ui.dp(48));
-        paneFrame.setClipChildren(false);
+        paneFrame.setPadding(Ui.dp(18), Ui.dp(26), Ui.dp(20), Ui.dp(48));
         LayoutParams paneLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.TOP);
         paneLp.leftMargin = Ui.dp(213);
         backdrop.addView(paneFrame, paneLp);
@@ -267,6 +267,7 @@ final class AppStoreOverlay extends FrameLayout {
         paneTitle.setTextSize(22);
         paneTitle.setTypeface(Ui.font(720));
         paneTitle.setIncludeFontPadding(false);
+        paneTitle.setPadding(Ui.dp(8), 0, Ui.dp(8), 0);
         paneFrame.addView(paneTitle, new LinearLayout.LayoutParams(-1, -2));
 
         paneHint = new TextView(c);
@@ -274,6 +275,7 @@ final class AppStoreOverlay extends FrameLayout {
         paneHint.setTextSize(12);
         paneHint.setTypeface(Ui.font(500));
         paneHint.setIncludeFontPadding(false);
+        paneHint.setPadding(Ui.dp(8), 0, Ui.dp(8), 0);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
         hintLp.topMargin = Ui.dp(4);
         paneFrame.addView(paneHint, hintLp);
@@ -282,8 +284,10 @@ final class AppStoreOverlay extends FrameLayout {
         scroller.setVerticalScrollBarEnabled(false);
         scroller.setFocusable(false);
         scroller.setFocusableInTouchMode(false);
-        scroller.setClipToPadding(false);
-        scroller.setClipChildren(false);
+        scroller.setClipToPadding(true);
+        scroller.setClipChildren(true);
+        scroller.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        scroller.setClipToOutline(true);
         scroller.setFillViewport(true);
         LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(-1, 0, 1f);
         scLp.topMargin = Ui.dp(14);
@@ -292,13 +296,15 @@ final class AppStoreOverlay extends FrameLayout {
         paneCards = new LinearLayout(c);
         paneCards.setOrientation(LinearLayout.VERTICAL);
         paneCards.setClipChildren(false);
-        paneCards.setPadding(0, Ui.dp(4), 0, Ui.dp(16));
+        paneCards.setClipToPadding(false);
+        paneCards.setPadding(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(16));
         scroller.addView(paneCards, new ScrollView.LayoutParams(-1, -2));
 
         // Solid opaque status footer bar
         View footerLine = new View(c);
         footerLine.setBackgroundColor(0x1AFFFFFF);
         LayoutParams flLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(1)), Gravity.BOTTOM);
+        flLp.leftMargin = Ui.dp(212);
         flLp.bottomMargin = Ui.dp(34);
         backdrop.addView(footerLine, flLp);
 
@@ -312,7 +318,9 @@ final class AppStoreOverlay extends FrameLayout {
         footer.setIncludeFontPadding(false);
         footer.setBackgroundColor(0xFF0C101A);
         footer.setPadding(Ui.dp(12), Ui.dp(9), Ui.dp(12), Ui.dp(9));
-        backdrop.addView(footer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(34), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        LayoutParams fLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(34), Gravity.BOTTOM | Gravity.START);
+        fLp.leftMargin = Ui.dp(212);
+        backdrop.addView(footer, fLp);
 
         setVisibility(GONE);
     }

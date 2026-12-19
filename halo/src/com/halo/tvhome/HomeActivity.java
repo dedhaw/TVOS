@@ -424,6 +424,7 @@ public class HomeActivity extends Activity
         if (wallpaperPicker != null) wallpaperPicker.close();
         if (appStore != null) appStore.close();
         if (iconPicker != null) iconPicker.close();
+        if (wallpaperPicker != null && wallpaperPicker.isOpen()) wallpaperPicker.close();
         if (moving != null) endMove();
         setMainFocus(true);
         focusFirst();
@@ -714,8 +715,8 @@ public class HomeActivity extends Activity
         moveHint.setPadding(Ui.dp(20), Ui.dp(10), Ui.dp(20), Ui.dp(10));
         moveHint.setVisibility(View.GONE);
         FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        mlp.bottomMargin = Ui.dp(28);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        mlp.topMargin = Ui.dp(28);
         root.addView(moveHint, mlp);
 
         inputsOverlay = new FrameLayout(this);
@@ -2021,6 +2022,7 @@ public class HomeActivity extends Activity
         homeSettings.close();
         if (appStore != null) appStore.close();
         if (iconPicker != null) iconPicker.close();
+        if (wallpaperPicker != null && wallpaperPicker.isOpen()) wallpaperPicker.close();
         if (moving != null) endMove();
         inputs.open();
     }
