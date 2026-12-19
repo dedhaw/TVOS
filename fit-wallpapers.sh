@@ -72,6 +72,11 @@ while IFS= read -r rel <&3; do
         continue
     fi
     "${ADB[@]}" pull "$DIR/$rel" "$TMP_DIR/src" </dev/null >/dev/null
+    read -r src_w src_h < <(sips -g pixelWidth -g pixelHeight "$TMP_DIR/src" </dev/null | awk '/pixelWidth/{w=$2} /pixelHeight/{h=$2} END{print w+0, h+0}')
+    if [ "$src_w" -eq "$TARGET_W" ] && [ "$src_h" -eq "$TARGET_H" ] && [[ "$rel" == *.jpg ]]; then
+        echo "  already ${TARGET_W}x${TARGET_H}, skipping"
+        continue
+    fi
     sips -s format jpeg -s formatOptions 88 --resampleWidth "$TARGET_W" "$TMP_DIR/src" --out "$TMP_DIR/out.jpg" </dev/null >/dev/null
     h=$(sips -g pixelHeight "$TMP_DIR/out.jpg" | awk '/pixelHeight/{print $2}')
     if [ "$h" -gt "$TARGET_H" ]; then
@@ -126,6 +131,10 @@ PY
     if [ -z "$CROP_TOP" ] || [ -z "$CROP_H" ] || [ "$CROP_H" -lt 1 ]; then
         CROP_TOP=0
         CROP_H="$SRC_H"
+    fi
+    if [ "$SRC_W" -eq "$TARGET_W" ] && [ "$SRC_H" -eq "$TARGET_H" ] && [ "$CROP_TOP" -eq 0 ] && [ "$CROP_H" -eq "$SRC_H" ]; then
+        echo "  already ${TARGET_W}x${TARGET_H} with no letterbox bars, skipping"
+        continue
     fi
     FILTER="crop=${SRC_W}:${CROP_H}:0:${CROP_TOP},scale=${TARGET_W}:${TARGET_H}:force_original_aspect_ratio=increase,crop=${TARGET_W}:${TARGET_H}"
     ffmpeg -nostdin -y -v error -i "$TMP_DIR/src.mp4" -an -c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p \
