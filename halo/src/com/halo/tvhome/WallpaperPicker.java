@@ -133,6 +133,15 @@ final class WallpaperPicker extends FrameLayout {
         swapBackdrop(snapshot);
     }
 
+    /** Updates the live video frost backdrop in place without taking ownership of {@code liveSnap}. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!open || released || liveSnap == null || liveSnap.isRecycled()) return;
+        if (backdrop != null && backdrop.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) backdrop.getBackground()).updateLiveSnapshot(liveSnap);
+            backdrop.invalidate();
+        }
+    }
+
     private void swapBackdrop(Bitmap snapshot) {
         clearBackdrop();
         Bitmap oldSnapshot = behind;

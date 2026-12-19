@@ -72,6 +72,15 @@ final class WeatherPanel extends FrameLayout {
         return open;
     }
 
+    /** Updates live glass surface from a caller-owned double buffer without recycling it. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        if (card != null && card.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) card.getBackground()).updateLiveSnapshot(liveSnap);
+            card.invalidate();
+        }
+    }
+
     void show(JSONObject f, String city, Bitmap behind, Runnable onClose) {
         if (panelAnim != null) {
             panelAnim.cancel();

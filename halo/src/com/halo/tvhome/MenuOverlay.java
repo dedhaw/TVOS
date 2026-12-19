@@ -57,6 +57,15 @@ final class MenuOverlay extends FrameLayout {
         return open;
     }
 
+    /** Updates live glass surface from a caller-owned double buffer without recycling it. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        if (card != null && card.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) card.getBackground()).updateLiveSnapshot(liveSnap);
+            card.invalidate();
+        }
+    }
+
     void show(String title, String subtitle, String[] items, IntConsumer onPick, Runnable onClose) {
         show(title, subtitle, items, null, onPick, onClose);
     }

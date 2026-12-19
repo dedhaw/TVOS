@@ -78,6 +78,15 @@ final class AppMenu extends FrameLayout {
         return open;
     }
 
+    /** Updates live glass surface from a caller-owned double buffer without recycling it. */
+    void updateLiveBackdrop(Bitmap liveSnap) {
+        if (!open || liveSnap == null || liveSnap.isRecycled()) return;
+        if (card != null && card.getBackground() instanceof FrostDrawable) {
+            ((FrostDrawable) card.getBackground()).updateLiveSnapshot(liveSnap);
+            card.invalidate();
+        }
+    }
+
     /** Opens above the anchor tile (or below it if there is no room), aligned to its left edge. */
     void show(View anchor, String title, List<Item> items, Bitmap behind, Runnable onClose) {
         if (panelAnim != null) {
