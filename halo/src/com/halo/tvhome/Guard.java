@@ -73,7 +73,7 @@ public final class Guard extends AccessibilityService {
     private static final String HOME_STARTER = "com.amazon.firehomestarter";
     private static final String PROFILE_PICKER = "com.amazon.ftv.profilepicker";
     private static final long COVER_MAX_MS = 2500;
-    private static final long PRE_COVER_MAX_MS = 550;
+    private static final long PRE_COVER_MAX_MS = 1200;
     private static final long UNCOVER_MS = 200;
     private static final long UNCOVER_FAST_MS = 120;
     private static final String COVER_CACHE_FILE = "guard_cover.jpg";
@@ -123,6 +123,16 @@ public final class Guard extends AccessibilityService {
             }
         }
     };
+    private final BroadcastReceiver closeDialogs = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            if (paused || running != Guard.this || i == null) return;
+            String reason = i.getStringExtra("reason");
+            if ("homekey".equals(reason)) {
+                onHomeKeyPressed();
+            }
+        }
+    };
 
     /** Sets a pre-blurred wallpaper backdrop for the cover overlay so it avoids black flashes. */
     static void setCoverBackdrop(Bitmap b) {
@@ -158,14 +168,6 @@ public final class Guard extends AccessibilityService {
         if (g == null) return;
         Runnable r = () -> {
             if (paused || running != g) return;
-            if (HomeActivity.inFront) {
-                // HOME pressed while already at home: reset to the top row and bounce straight
-                // back without covering the screen or waiting for Amazon Home's window event.
-                g.log("home pressed while at home");
-                HomeActivity.pressHome();
-                home(g, 0);
-                return;
-            }
             g.showPreCover();
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -261,6 +263,7 @@ public final class Guard extends AccessibilityService {
         applyCoverBackground(coverBackdrop);
         if (wm != null) wm.addView(view, lp);
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
+        registerReceiver(closeDialogs, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS));
         Filter.watch(this);
     }
 
@@ -273,6 +276,10 @@ public final class Guard extends AccessibilityService {
         covering = false;
         try {
             unregisterReceiver(screenOn);
+        } catch (IllegalArgumentException ignored) {
+        }
+        try {
+            unregisterReceiver(closeDialogs);
         } catch (IllegalArgumentException ignored) {
         }
         if (cover != null) {
@@ -304,6 +311,15 @@ public final class Guard extends AccessibilityService {
         return HOME_STARTER.contentEquals(pkg) || PROFILE_PICKER.contentEquals(pkg);
     }
 
+    private static boolean isAmazonTransientSubwindow(CharSequence pkg, CharSequence cls) {
+        if (!AMAZON.contentEquals(pkg) || cls == null) return false;
+        String name = cls.toString();
+        return name.startsWith("android.widget.")
+                || name.startsWith("android.view.")
+                || name.startsWith("android.app.Dialog")
+                || name.startsWith("android.app.AlertDialog");
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent e) {
         if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
@@ -327,6 +343,7 @@ public final class Guard extends AccessibilityService {
             }
             return;
         }
+        if (isAmazonTransientSubwindow(pkg, cls) && (onAmazonHome || isCoverShown())) return;
         lastSawHome = false;
         onAmazonHome = isAmazonHomeWindow(pkg, cls);
         if (paused || !onAmazonHome) {
@@ -336,14 +353,46 @@ public final class Guard extends AccessibilityService {
             }
             return;
         }
+        cover(COVER_MAX_MS);
         homeRetry.request(SystemClock.uptimeMillis());
         retryHome();
+    }
+
+    private void onHomeKeyPressed() {
+        if (paused || running != this) return;
+        log("homekey broadcast");
+        cover(COVER_MAX_MS);
+        if (HomeActivity.inFront) {
+            HomeActivity.pressHome();
+        }
+        long now = SystemClock.uptimeMillis();
+        homeRetry.request(now);
+        if (homeRetry.take(now)) {
+            launchWhenCovered();
+        } else {
+            long delay = homeRetry.delay(now);
+            if (delay >= 0) {
+                handler.removeCallbacks(retry);
+                handler.postAtTime(retry, now + delay);
+            }
+        }
     }
 
     /** Retain a throttled HOME event: Fire OS may leave Amazon Home on top after a burst. */
     private void retryHome() {
         handler.removeCallbacks(retry);
-        if (running != this || paused || !onAmazonHome || HomeActivity.inFront) {
+        if (running != this || paused) {
+            homeRetry.cancel();
+            return;
+        }
+        if (HomeActivity.inFront) {
+            homeRetry.cancel();
+            if (!onAmazonHome && isCoverShown()) {
+                uncover(UNCOVER_MS);
+            }
+            return;
+        }
+        if (!onAmazonHome) {
             homeRetry.cancel();
             return;
         }

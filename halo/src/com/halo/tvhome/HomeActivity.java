@@ -484,7 +484,7 @@ public class HomeActivity extends Activity
         };
         root.getViewTreeObserver().addOnDrawListener(pendingRevealDraw);
         pendingRevealFallback = () -> {
-            if (gen == revealGen && inFront) commitHomeReveal(gen);
+            if (gen == revealGen && inFront && hasWindowFocus()) commitHomeReveal(gen);
         };
         ui.postDelayed(pendingRevealFallback, 160L);
         root.invalidate();
