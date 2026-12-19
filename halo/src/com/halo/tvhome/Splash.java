@@ -35,27 +35,15 @@ final class Splash extends FrameLayout {
         mark.setOrientation(LinearLayout.VERTICAL);
         mark.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        TextView title = new TextView(c);
-        title.setText("Halo");
-        title.setTextColor(Color.WHITE);
-        title.setTypeface(Ui.font(300));
-        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.dp(64));
-        title.setLetterSpacing(0.02f);
-        title.setGravity(Gravity.CENTER_HORIZONTAL);
-        // Full width: variable-weight Inter under-measures WRAP_CONTENT and clips the last glyph.
-        mark.addView(title, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
         TextView by = new TextView(c);
         by.setText("made by Dev");
-        by.setTextColor(0x99FFFFFF);
-        by.setTypeface(Ui.font(500));
-        by.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.dp(18));
+        by.setTextColor(0xF2FFFFFF);
+        by.setTypeface(Ui.font(400));
+        by.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.dp(34));
         by.setLetterSpacing(0.12f);
         by.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Ui.dp(10);
         mark.addView(by, lp);
 
         addView(mark, new FrameLayout.LayoutParams(
