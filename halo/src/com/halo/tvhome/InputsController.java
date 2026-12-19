@@ -116,6 +116,7 @@ final class InputsController {
     /** Average colour of the bar behind the cards; dark until the wallpaper frost arrives. */
     private int barColor = 0xFF000000;
     private boolean liveGlass;
+    private boolean clockDarkText;
     private Bitmap dockRefracted;
     private int dockRefrW, dockRefrH, dockRefrL, dockRefrT;
     private float dockRefrR;
@@ -1238,6 +1239,40 @@ final class InputsController {
         pill.setBackground(fd);
         if (oldBg instanceof FrostDrawable) {
             ((FrostDrawable) oldBg).releaseRefracted();
+        }
+        if (pill == topRightPill && clockView != null) {
+            if (liveGlass || GlassConfig.lighterMode() || dockFrost == null || dockFrost.isRecycled()) {
+                setClockDarkText(false);
+            } else {
+                android.util.DisplayMetrics dm = act.getResources().getDisplayMetrics();
+                int sw = dm.widthPixels;
+                int sh = dm.heightPixels;
+                int pl, pt, pw, ph;
+                if (pill.getWidth() > 0 && pill.getHeight() > 0) {
+                    restingPosition(pill, glassLoc);
+                    pl = glassLoc[0];
+                    pt = glassLoc[1];
+                    pw = pill.getWidth();
+                    ph = pill.getHeight();
+                } else {
+                    pl = sw - Ui.dp(100);
+                    pt = Ui.dp(28);
+                    pw = Ui.dp(72);
+                    ph = Ui.dp(ControlBar.HEIGHT);
+                }
+                if (sw > 0 && sh > 0) {
+                    float luma = Glass.regionLuma(dockFrost, pl, pt, pw, ph, sw, sh);
+                    setClockDarkText(Glass.isLightBackdrop(luma, clockDarkText));
+                }
+            }
+        }
+    }
+
+    private void setClockDarkText(boolean dark) {
+        if (dark == clockDarkText) return;
+        clockDarkText = dark;
+        if (clockView != null) {
+            clockView.setTextColor(dark ? 0xE6141418 : 0xF2FFFFFF);
         }
     }
 

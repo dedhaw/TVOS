@@ -69,6 +69,8 @@ public class HomeActivity extends Activity
     private int lastDockL, lastDockT, lastDockW, lastDockH;
     private int lastWeatherW, lastWeatherH, lastBarW, lastBarH;
     private boolean barExpanded;
+    private boolean weatherDarkText, barDarkText, labelsDarkText;
+    private final int[] lumaLoc = new int[2];
     private final java.util.concurrent.atomic.AtomicInteger glassGen =
             new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger wallGen =
@@ -712,6 +714,7 @@ public class HomeActivity extends Activity
                 for (AppTile t : tiles.values()) t.refreshGlassStyle();
                 if (GlassConfig.lighterMode()) stopLiveVideoGlass(true);
                 else if (videoBg != null && videoBg.isRendering()) startLiveVideoGlass();
+                updateAdaptiveContrast(videoBg != null && videoBg.isRendering() && liveFrontBuf != null && !liveFrontBuf.isRecycled() ? liveFrontBuf : wallpaper);
             }
             @Override public void onWallpaperSelected(String name) {
                 applyWallpaperAsync(name);
@@ -902,6 +905,83 @@ public class HomeActivity extends Activity
         View curFocus = getCurrentFocus();
         if (curFocus != null) {
             updateGlassFocusLight(curFocus);
+        }
+    }
+
+    /** Adapts foreground text/icon contrast on glass pills and grid labels to the sampled backdrop luminance. */
+    private void updateAdaptiveContrast(Bitmap sample) {
+        if (root == null) return;
+        int sw = root.getWidth(), sh = root.getHeight();
+        if (sw <= 0 || sh <= 0) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            sw = dm.widthPixels;
+            sh = dm.heightPixels;
+        }
+        if (sw <= 0 || sh <= 0) return;
+        if (GlassConfig.lighterMode() || sample == null || sample.isRecycled()) {
+            applyWeatherContrast(false);
+            barDarkText = false;
+            if (controlBar != null) controlBar.setDarkText(false);
+            applyLabelsContrast(false);
+            return;
+        }
+
+        int wl, wt, ww, wh;
+        if (weather != null && weather.getWidth() > 0 && weather.getHeight() > 0) {
+            screenPos(weather, lumaLoc);
+            wl = lumaLoc[0];
+            wt = lumaLoc[1];
+            ww = weather.getWidth();
+            wh = weather.getHeight();
+        } else {
+            wl = Ui.dp(28);
+            wt = Ui.dp(28);
+            ww = Ui.dp(88);
+            wh = Ui.dp(ControlBar.HEIGHT);
+        }
+        float wLuma = Glass.regionLuma(sample, wl, wt, ww, wh, sw, sh);
+        applyWeatherContrast(Glass.isLightBackdrop(wLuma, weatherDarkText));
+
+        int bl, bt, bw, bh;
+        if (controlBar != null && controlBar.getWidth() > 0 && controlBar.getHeight() > 0) {
+            screenPos(controlBar, lumaLoc);
+            bl = lumaLoc[0];
+            bt = lumaLoc[1];
+            bw = controlBar.getWidth();
+            bh = controlBar.getHeight();
+        } else {
+            bl = sw - Ui.dp(150);
+            bt = Ui.dp(28);
+            bw = Ui.dp(122);
+            bh = Ui.dp(ControlBar.HEIGHT);
+        }
+        float bLuma = Glass.regionLuma(sample, bl, bt, bw, bh, sw, sh);
+        boolean nextBarDark = Glass.isLightBackdrop(bLuma, barDarkText);
+        barDarkText = nextBarDark;
+        if (controlBar != null) controlBar.setDarkText(barDarkText);
+
+        if (currentRow > 0 || artKey != null) {
+            applyLabelsContrast(false);
+        } else {
+            float gLuma = Glass.regionLuma(sample, 0, Math.round(sh * 0.68f), sw, Math.round(sh * 0.28f), sw, sh);
+            applyLabelsContrast(Glass.isLightBackdrop(gLuma, labelsDarkText));
+        }
+    }
+
+    private void applyWeatherContrast(boolean dark) {
+        if (dark == weatherDarkText) return;
+        weatherDarkText = dark;
+        int c = dark ? 0xE6141418 : 0xF2FFFFFF;
+        if (weatherIcon != null) weatherIcon.setImageTintList(android.content.res.ColorStateList.valueOf(c));
+        if (weatherTemp != null) weatherTemp.setTextColor(c);
+    }
+
+    private void applyLabelsContrast(boolean dark) {
+        if (dark == labelsDarkText) return;
+        labelsDarkText = dark;
+        int c = dark ? 0xE6141418 : 0xFFFFFFFF;
+        for (AppTile t : tiles.values()) {
+            t.label.setTextColor(c);
         }
     }
 
@@ -1263,6 +1343,9 @@ public class HomeActivity extends Activity
         syncVideo();
         markSnapDirty();
         refreshOpenOverlayBackdrops();
+        updateAdaptiveContrast(artKey != null && bgArt.getDrawable() instanceof android.graphics.drawable.BitmapDrawable
+                ? ((android.graphics.drawable.BitmapDrawable) bgArt.getDrawable()).getBitmap()
+                : wallpaper);
     }
 
     private void refreshOpenOverlayBackdrops() {
@@ -1511,6 +1594,7 @@ public class HomeActivity extends Activity
                                 iconPicker.updateLiveBackdrop(liveFrontBuf);
                             }
                         }
+                        updateAdaptiveContrast(liveFrontBuf);
                         if (liveGlassRunning) {
                             ui.postDelayed(liveGlassTask, LIVE_GLASS_INTERVAL_MS);
                         }
@@ -1639,7 +1723,7 @@ public class HomeActivity extends Activity
         TextView label = new TextView(this);
         label.setTextSize(14);
         label.setTypeface(Ui.font(560));
-        label.setTextColor(0xFFFFFFFF);
+        label.setTextColor(labelsDarkText ? 0xE6141418 : 0xFFFFFFFF);
         label.setIncludeFontPadding(false);
         label.setGravity(Gravity.CENTER_HORIZONTAL);
         label.setSingleLine(true);
@@ -1718,6 +1802,7 @@ public class HomeActivity extends Activity
         bgFrost.animate().cancel();
         bgFrost.animate().alpha(row == 0 ? 0f : 1f).setStartDelay(0).setDuration(420)
                 .setInterpolator(AppTile.EASE).start();
+        updateAdaptiveContrast(videoBg != null && videoBg.isRendering() && liveFrontBuf != null && !liveFrontBuf.isRecycled() ? liveFrontBuf : wallpaper);
     }
 
     private float contentRestY() {

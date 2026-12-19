@@ -2,6 +2,7 @@ package com.halo.tvhome;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -28,6 +29,7 @@ final class ControlBar extends LinearLayout {
     private final LinearLayout icons;
 
     private boolean expanded;
+    private boolean darkText;
     private ValueAnimator anim;
     final View[] buttons = new View[6];
 
@@ -184,5 +186,24 @@ final class ControlBar extends LinearLayout {
     void setInitial(String s) {
         avatar.setText(Profile.hasPhoto(getContext()) ? "" : s);
         avatar.setBackground(Profile.avatar(getContext()));
+    }
+
+    void setDarkText(boolean dark) {
+        if (dark == darkText) return;
+        darkText = dark;
+        time.setTextColor(dark ? 0xE6141418 : 0xF2FFFFFF);
+        ColorStateList iconTint = dark ? Glass.FG_DIM_LIGHT_BG : Glass.FG_DIM;
+        int[] indices = {AUDIO, HEADPHONES, INPUTS, HOME, CONTROLS};
+        for (int b : indices) {
+            if (buttons[b] instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) buttons[b];
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    View child = vg.getChildAt(i);
+                    if (child instanceof ImageView) {
+                        ((ImageView) child).setImageTintList(iconTint);
+                    }
+                }
+            }
+        }
     }
 }
