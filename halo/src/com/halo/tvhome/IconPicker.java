@@ -275,7 +275,10 @@ final class IconPicker extends FrameLayout {
 
         // Results Grid inside ScrollView
         ScrollView scroller = new ScrollView(c);
-        scroller.setClipToPadding(false);
+        scroller.setClipToPadding(true);
+        scroller.setClipChildren(true);
+        scroller.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        scroller.setClipToOutline(true);
         scroller.setFillViewport(true);
         scroller.setVerticalScrollBarEnabled(false);
         pickerContent.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1f));

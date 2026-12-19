@@ -337,13 +337,19 @@ final class Dropdown extends FrameLayout {
         sv.setVerticalScrollBarEnabled(false);
         sv.setVerticalFadingEdgeEnabled(true);
         sv.setFadingEdgeLength(Ui.dp(12));
+        sv.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        sv.setClipToOutline(true);
         sv.setClipToPadding(true);
         sv.setClipChildren(true);
         sv.setFocusable(false);
         sv.addView(inner, new FrameLayout.LayoutParams(-1, -2));
+        FrameLayout wrap = new FrameLayout(getContext());
+        wrap.setClipChildren(true);
+        wrap.setClipToPadding(true);
+        wrap.addView(sv, new FrameLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = Ui.dp(GAP);
-        card.addView(sv, lp);
+        card.addView(wrap, lp);
         return this;
     }
 

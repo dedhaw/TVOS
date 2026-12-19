@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
@@ -71,8 +72,6 @@ final class WallpaperPicker extends FrameLayout {
         content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(Ui.dp(34), Ui.dp(24), Ui.dp(34), Ui.dp(28));
-        content.setClipChildren(false);
-        content.setClipToPadding(false);
         backdrop.addView(content, new LayoutParams(-1, -1));
 
         LinearLayout header = new LinearLayout(context);
@@ -83,32 +82,22 @@ final class WallpaperPicker extends FrameLayout {
         titleView.setText("Wallpaper");
         header.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView close = text(13, 600, 0xFFFFFFFF);
-        close.setTextColor(Glass.FG);
-        close.setText("Back");
-        close.setGravity(Gravity.CENTER);
-        close.setPadding(Ui.dp(20), Ui.dp(10), Ui.dp(20), Ui.dp(10));
-        close.setFocusable(true);
-        close.setClickable(true);
-        close.setBackground(Glass.settingsCard(18));
-        close.setOnClickListener(v -> close());
-        Glass.interactive(close, 1.03f, true, null);
-        header.addView(close, new LinearLayout.LayoutParams(-2, -2));
-
         scroller = new ScrollView(context);
         scroller.setFillViewport(true);
-        scroller.setClipToPadding(false);
+        scroller.setClipChildren(true);
+        scroller.setClipToPadding(true);
+        scroller.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        scroller.setClipToOutline(true);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, 0, 1f);
         scrollLp.topMargin = Ui.dp(18);
         content.addView(scroller, scrollLp);
 
         cards = new LinearLayout(context);
         cards.setOrientation(LinearLayout.VERTICAL);
-        cards.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(14));
+        cards.setPadding(Ui.dp(6), Ui.dp(8), Ui.dp(6), Ui.dp(14));
         cards.setClipChildren(false);
         cards.setClipToPadding(false);
         scroller.addView(cards, new ScrollView.LayoutParams(-1, -2));
-        initialFocus = close;
     }
 
     boolean isOpen() {

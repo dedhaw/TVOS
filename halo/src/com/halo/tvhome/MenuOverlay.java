@@ -12,8 +12,10 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -39,8 +41,8 @@ final class MenuOverlay extends FrameLayout {
         setClipChildren(false);
         card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
-        int pad = Ui.dp(18);
-        card.setPadding(pad, Ui.dp(22), pad, pad);
+        int padH = Ui.dp(10);
+        card.setPadding(padH, Ui.dp(22), padH, Ui.dp(18));
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(Ui.dp(RADIUS));
         bg.setColor(0xF02C2C2E);
@@ -149,6 +151,7 @@ final class MenuOverlay extends FrameLayout {
         t.setTextSize(21);
         t.setTypeface(Ui.font(700));
         t.setGravity(Gravity.CENTER);
+        t.setPadding(Ui.dp(8), 0, Ui.dp(8), 0);
         card.addView(t);
         if (subtitle != null) {
             TextView s = subView = new TextView(c);
@@ -157,11 +160,38 @@ final class MenuOverlay extends FrameLayout {
             s.setTextSize(13);
             s.setTypeface(Ui.font(450));
             s.setGravity(Gravity.CENTER);
-            s.setPadding(0, Ui.dp(4), 0, 0);
+            s.setPadding(Ui.dp(8), Ui.dp(4), Ui.dp(8), 0);
             card.addView(s);
         }
         View spacer = new View(c);
         card.addView(spacer, new LinearLayout.LayoutParams(1, Ui.dp(14)));
+
+        FrameLayout scrollWrap = new FrameLayout(c);
+        scrollWrap.setClipChildren(true);
+        scrollWrap.setClipToPadding(true);
+
+        final int maxScrollH = Ui.dp(360);
+        ScrollView sv = new ScrollView(c) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int mode = MeasureSpec.getMode(heightMeasureSpec);
+                int size = MeasureSpec.getSize(heightMeasureSpec);
+                int capped = mode == MeasureSpec.UNSPECIFIED ? maxScrollH : Math.min(size, maxScrollH);
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST));
+            }
+        };
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setClipChildren(true);
+        sv.setClipToPadding(true);
+        sv.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        sv.setClipToOutline(true);
+        sv.setFocusable(false);
+
+        LinearLayout rowsBox = new LinearLayout(c);
+        rowsBox.setOrientation(LinearLayout.VERTICAL);
+        rowsBox.setPadding(Ui.dp(12), Ui.dp(4), Ui.dp(12), Ui.dp(4));
+        rowsBox.setClipChildren(false);
+        rowsBox.setClipToPadding(false);
 
         ColorStateList text = darkText ? Glass.FG_LIGHT_BG : Glass.FG;
         for (int i = 0; i < items.length; i++) {
@@ -184,10 +214,16 @@ final class MenuOverlay extends FrameLayout {
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = Ui.dp(4);
-            card.addView(row, lp);
+            if (i > 0) lp.topMargin = Ui.dp(4);
+            rowsBox.addView(row, lp);
             rowViews.add(row);
         }
+        sv.addView(rowsBox, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        scrollWrap.addView(sv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        card.addView(scrollWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         applyAdaptiveColors();
 
         setVisibility(VISIBLE);
@@ -212,7 +248,7 @@ final class MenuOverlay extends FrameLayout {
             }
         });
         openAnim.start();
-        View first = card.getChildAt(subtitle != null ? 3 : 2);
+        View first = rowViews.isEmpty() ? null : rowViews.get(0);
         if (first != null) first.requestFocus();
     }
 
@@ -277,7 +313,16 @@ final class MenuOverlay extends FrameLayout {
     private void triggerCardGlow(View row) {
         Drawable bg = card.getBackground();
         if (!(bg instanceof FrostDrawable) || card.getHeight() <= 0) return;
-        float centerY = row.getTop() + row.getHeight() * 0.5f;
+        float centerY = row.getHeight() * 0.5f;
+        View cur = row;
+        while (cur != card) {
+            centerY += cur.getTop();
+            ViewParent p = cur.getParent();
+            if (!(p instanceof View)) return;
+            View pv = (View) p;
+            centerY -= pv.getScrollY();
+            cur = pv;
+        }
         ((FrostDrawable) bg).triggerGlow(0.5f, centerY / card.getHeight());
     }
 

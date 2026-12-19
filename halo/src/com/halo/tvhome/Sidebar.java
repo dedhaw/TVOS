@@ -70,7 +70,7 @@ final class Sidebar extends FrameLayout {
         // No outline clip: the frost draws its own rounded shape, and a clip would cut the
         // focused row's shadow.
         panel.setElevation(Ui.dp(18));
-        panel.setClipChildren(false);
+        panel.setClipChildren(true);
         panel.setClipToPadding(false);
         LayoutParams plp = new LayoutParams(Ui.dp(WIDTH), -1);
         plp.setMargins(Ui.dp(MARGIN), Ui.dp(MARGIN), 0, Ui.dp(MARGIN));
@@ -78,8 +78,10 @@ final class Sidebar extends FrameLayout {
 
         ScrollView sv = scroller = new ScrollView(c);
         sv.setVerticalScrollBarEnabled(false);
+        sv.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        sv.setClipToOutline(true);
         sv.setClipToPadding(false);
-        sv.setClipChildren(false);
+        sv.setClipChildren(true);
         sv.setPadding(Ui.dp(INSET), Ui.dp(INSET + 4), Ui.dp(INSET), Ui.dp(14));
         panel.addView(sv, new LayoutParams(-1, -1));
         list = new LinearLayout(c);

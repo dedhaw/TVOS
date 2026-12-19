@@ -268,9 +268,10 @@ final class SpotlightOverlay extends FrameLayout {
         // 2. Results Card
         resultsCard = new FrameLayout(c);
         resultsCard.setOutlineProvider(CARD_OUTLINE);
+        resultsCard.setClipToOutline(true);
         resultsCard.setElevation(Ui.dp(18));
-        resultsCard.setClipChildren(false);
-        resultsCard.setClipToPadding(false);
+        resultsCard.setClipChildren(true);
+        resultsCard.setClipToPadding(true);
         LinearLayout.LayoutParams resultsLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         resultsLp.topMargin = Ui.dp(10);
@@ -280,6 +281,8 @@ final class SpotlightOverlay extends FrameLayout {
         resultsScroll.setVerticalScrollBarEnabled(false);
         resultsScroll.setVerticalFadingEdgeEnabled(true);
         resultsScroll.setFadingEdgeLength(Ui.dp(12));
+        resultsScroll.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        resultsScroll.setClipToOutline(true);
         resultsScroll.setClipChildren(true);
         resultsScroll.setClipToPadding(true);
         resultsCard.addView(resultsScroll, new FrameLayout.LayoutParams(
