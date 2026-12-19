@@ -48,6 +48,7 @@ final class Sidebar extends FrameLayout {
     private final FrameLayout panel;
     private final ScrollView scroller;
     private View homeRow;
+    private Bitmap behind;
     private ValueAnimator panelAnim;
     private boolean open;
 
@@ -98,16 +99,24 @@ final class Sidebar extends FrameLayout {
         return open;
     }
 
+    /** Refreshes the sidebar glass backdrop while it is open. */
+    void refreshBackdrop(Bitmap snapshot) {
+        if (!open) {
+            if (snapshot != null && !snapshot.isRecycled()) snapshot.recycle();
+            return;
+        }
+        setBackdrop(snapshot);
+    }
+
     /** @param behind a small, already blurred snapshot of the whole screen, or null. */
     void open(String name, CharSequence clock, List<AppEntry> apps, Bitmap behind) {
         if (panelAnim != null) {
             panelAnim.cancel();
             panelAnim = null;
         }
-        releasePanelFrost();
         this.open = true;
         Context c = getContext();
-        panel.setBackground(frost(behind));
+        setBackdrop(behind);
         list.removeAllViews();
 
         LinearLayout head = new LinearLayout(c);
@@ -231,6 +240,29 @@ final class Sidebar extends FrameLayout {
         closeAnim.start();
     }
 
+    private void setBackdrop(Bitmap snapshot) {
+        releasePanelFrost();
+        final Bitmap prev = behind;
+        behind = snapshot;
+        if (prev != null && prev != snapshot && !prev.isRecycled()) {
+            if (isAttachedToWindow()) post(() -> { if (!prev.isRecycled()) prev.recycle(); });
+            else prev.recycle();
+        }
+        panel.setBackground(frost(snapshot));
+    }
+
+    private void releaseBehind(boolean deferIfAttached) {
+        final Bitmap prev = behind;
+        behind = null;
+        if (prev != null && !prev.isRecycled()) {
+            if (deferIfAttached && isAttachedToWindow()) {
+                post(() -> { if (!prev.isRecycled()) prev.recycle(); });
+            } else {
+                prev.recycle();
+            }
+        }
+    }
+
     private void finishClose() {
         setVisibility(GONE);
         panel.setAlpha(1f);
@@ -238,6 +270,7 @@ final class Sidebar extends FrameLayout {
         list.removeAllViews();
         homeRow = null;
         releasePanelFrost();
+        releaseBehind(true);
     }
 
     private void releasePanelFrost() {
@@ -270,6 +303,7 @@ final class Sidebar extends FrameLayout {
             panelAnim = null;
         }
         releasePanelFrost();
+        releaseBehind(false);
         super.onDetachedFromWindow();
     }
 

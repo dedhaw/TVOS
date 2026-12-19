@@ -54,6 +54,8 @@ public class HomeActivity extends Activity
     private ImageView bgSharp, bgFrost;
     private VideoBackdrop videoBg;
     private File activeVideo;
+    private File syncedVideoFile;
+    private boolean syncedVideoPlaying;
     /** Now-playing artwork backdrop, between the wallpaper and the frost. */
     private ImageView bgArt;
     private Bitmap wallpaperDock;
@@ -665,6 +667,7 @@ public class HomeActivity extends Activity
         root.addView(weatherPanel, match());
         homeSettings = new HomeSettings(this, new HomeSettings.Host() {
             @Override public void onSettingsClosed() {
+                if (snapDirty) scheduleSnapRefresh();
                 if (appStore != null && appStore.isOpen()) return;
                 setMainFocus(true);
                 focusFirst();
@@ -712,6 +715,7 @@ public class HomeActivity extends Activity
                 applyWallpaperAsync(name);
             }
             @Override public void onWallpaperPickerClosed() {
+                if (snapDirty) scheduleSnapRefresh();
                 if (homeSettings.isOpen()) {
                     homeSettings.updateWallpaperSummary();
                     homeSettings.focusWallpaperRow();
@@ -1138,6 +1142,7 @@ public class HomeActivity extends Activity
         if (set.length > 3 && set[3] != null) {
             Guard.setCoverBackdrop(set[3]);
         }
+        FrostDrawable.clearBakedCache();
         if (pendingCrossfade != null) {
             ui.removeCallbacks(pendingCrossfade);
             pendingCrossfade = null;
@@ -1178,6 +1183,7 @@ public class HomeActivity extends Activity
                     bgSharp.setImageBitmap(wallpaper);
                 }
                 recycleBitmapSafe(doneBmp);
+                markSnapDirty();
             };
             ui.postDelayed(pendingCrossfade, 1700);
         } else {
@@ -1217,6 +1223,23 @@ public class HomeActivity extends Activity
             recycleBitmapSafe(oldDockToRecycle);
         }
         syncVideo();
+        markSnapDirty();
+        refreshOpenOverlayBackdrops();
+    }
+
+    private void refreshOpenOverlayBackdrops() {
+        if (wallpaperPicker != null && wallpaperPicker.isOpen()) {
+            wallpaperPicker.refreshBackdrop(snapshotBlurred());
+        }
+        if (homeSettings != null && homeSettings.isOpen()) {
+            homeSettings.refreshBackdrop(snapshotBlurred());
+        }
+        if (dropdown != null && dropdown.isOpen()) {
+            dropdown.refreshBackdrop(snapshotBlurred());
+        }
+        if (sidebar != null && sidebar.isOpen()) {
+            sidebar.refreshBackdrop(snapshotBlurred());
+        }
     }
 
     private static void releaseFrostBackground(View v) {
@@ -1312,12 +1335,25 @@ public class HomeActivity extends Activity
 
     private void syncVideo() {
         if (videoBg == null) return;
+        int prevVis = videoBg.getVisibility();
+        boolean wasPlaying = syncedVideoPlaying;
+        File prevFile = syncedVideoFile;
         if (inFront && !inputsActive && activeVideo != null && activeVideo.isFile() && artKey == null) {
             videoBg.setVisibility(View.VISIBLE);
             videoBg.play(activeVideo);
+            syncedVideoPlaying = true;
+            syncedVideoFile = activeVideo;
+            if (!wasPlaying || prevVis != View.VISIBLE || !java.util.Objects.equals(prevFile, activeVideo)) {
+                markSnapDirty();
+            }
         } else {
             videoBg.pause();
             if (activeVideo == null || artKey != null || inputsActive) videoBg.setVisibility(View.GONE);
+            syncedVideoPlaying = false;
+            syncedVideoFile = null;
+            if (wasPlaying || prevVis != videoBg.getVisibility()) {
+                markSnapDirty();
+            }
         }
     }
 
@@ -2049,6 +2085,9 @@ public class HomeActivity extends Activity
     private void markSnapDirty() {
         snapDirty = true;
         snapVersion++;
+        final Bitmap stale = cachedSnap;
+        cachedSnap = null;
+        if (stale != null && !stale.isRecycled()) stale.recycle();
         scheduleSnapRefresh();
     }
 
@@ -2088,11 +2127,15 @@ public class HomeActivity extends Activity
                         if (!raw.isRecycled()) raw.recycle();
                         return;
                     }
+                    if (version != snapVersion) {
+                        if (!raw.isRecycled()) raw.recycle();
+                        if (snapDirty) scheduleSnapRefresh();
+                        return;
+                    }
                     Bitmap old = cachedSnap;
                     cachedSnap = raw;
-                    if (version == snapVersion) snapDirty = false;
+                    snapDirty = false;
                     if (old != null && old != raw && !old.isRecycled()) old.recycle();
-                    if (snapDirty) scheduleSnapRefresh();
                 });
             });
             if (!started) {
@@ -2105,20 +2148,23 @@ public class HomeActivity extends Activity
     /** A small blurred picture of the screen as it is now, for frosted panels to sit on. */
     private Bitmap snapshotBlurred() {
         Bitmap cached = cachedSnap;
-        if (cached != null && !cached.isRecycled()) {
+        if (!snapDirty && cached != null && !cached.isRecycled()) {
             try {
                 return cached.copy(Bitmap.Config.ARGB_8888, false);
             } catch (RuntimeException ignored) {
             }
         }
-        // First use before the precomputed cache is ready: compute once synchronously.
+        // First use before the precomputed cache is ready (or when dirty): compute synchronously.
         Bitmap b = captureHomeSnapshot();
         if (b != null && !GlassConfig.lighterMode()) Art.vibrantBlur(b, 3, 3);
-        if (b != null) {
+        if (b != null && pendingCrossfade == null) {
             try {
-                if (cachedSnap == null || cachedSnap.isRecycled()) {
-                    cachedSnap = b.copy(Bitmap.Config.ARGB_8888, false);
-                }
+                Bitmap copy = b.copy(Bitmap.Config.ARGB_8888, false);
+                Bitmap old = cachedSnap;
+                cachedSnap = copy;
+                snapDirty = false;
+                snapVersion++;
+                if (old != null && old != copy && !old.isRecycled()) old.recycle();
             } catch (RuntimeException ignored) {
             }
         }
@@ -2151,15 +2197,21 @@ public class HomeActivity extends Activity
                 }
                 vid.recycle();
                 c.scale(w / (float) rw, h / (float) rh);
-                drawLayer(c, bgArt);
-                drawLayer(c, bgFrost);
-                drawLayer(c, content);
-                drawLayer(c, controlBar);
-                drawLayer(c, topLeftRow);
             } else {
                 c.scale(w / (float) rw, h / (float) rh);
-                root.draw(c);
+                if (pendingCrossfade != null && artKey == null
+                        && wallpaper != null && !wallpaper.isRecycled()) {
+                    android.graphics.Paint wp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+                    c.drawBitmap(wallpaper, null, new android.graphics.Rect(0, 0, rw, rh), wp);
+                } else {
+                    drawLayer(c, bgSharp);
+                }
             }
+            drawLayer(c, bgArt);
+            drawLayer(c, bgFrost);
+            drawLayer(c, content);
+            drawLayer(c, controlBar);
+            drawLayer(c, topLeftRow);
             return b;
         } catch (Exception e) {
             return null;
@@ -2179,6 +2231,7 @@ public class HomeActivity extends Activity
 
     @Override
     public void onSidebarClosed() {
+        if (snapDirty) scheduleSnapRefresh();
         if (anyOverlayOpen()) return;
         setMainFocus(true);
         if (sidebarReturn != null && sidebarReturn.isShown()) sidebarReturn.requestFocus(); else focusFirst();
@@ -2251,6 +2304,7 @@ public class HomeActivity extends Activity
         int sw = getResources().getDisplayMetrics().widthPixels;
         controlBar.slideTime(true, sw - Ui.dp(28) - Ui.dp(Dropdown.CC_WIDTH));
         d.show(() -> {
+            if (snapDirty) scheduleSnapRefresh();
             controlBar.slideTime(false, 0);
             setMainFocus(true);
             if (!menu.isOpen()) anchor.requestFocus();

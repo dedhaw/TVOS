@@ -4,10 +4,10 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -21,7 +21,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Control Center panel that drops from the top-right capsule. Rows are dark glass, focus turns white. */
+/** Control Center panel that drops from the top-right capsule. Clear Liquid Glass surfaces, white on focus. */
 final class Dropdown extends FrameLayout {
     /**
      * One spacing system for every panel: a 10dp inset on all sides, 8dp between items, and
@@ -41,6 +41,10 @@ final class Dropdown extends FrameLayout {
     private Runnable onClose;
     private ValueAnimator panelAnim;
     private boolean open;
+    private Bitmap behind;
+    private int panelColor = 0xFF161A24;
+    private int panelWidthDp = WIDTH;
+    private boolean isCcGrid;
 
     Dropdown(Context c) {
         super(c);
@@ -83,25 +87,103 @@ final class Dropdown extends FrameLayout {
         card.setTranslationY(0f);
         card.getLayoutParams().width = Ui.dp(widthDp);
         card.requestLayout();
+        Bitmap oldBehind = this.behind;
+        this.behind = behind;
+        if (oldBehind != null && oldBehind != behind) {
+            recycleBitmap(oldBehind);
+        }
+        panelWidthDp = widthDp;
+        updatePanelColor(behind, widthDp);
+        isCcGrid = false;
+        applyPanelFrost(behind);
+        card.setOutlineProvider(panelOutline);
+        card.setElevation(Ui.dp(20));
+        card.setPadding(Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET - GAP));
+        return this;
+    }
+
+    void refreshBackdrop(Bitmap newBehind) {
+        if (!open) {
+            if (newBehind != null && !newBehind.isRecycled()) {
+                newBehind.recycle();
+            }
+            return;
+        }
+        Bitmap oldBehind = this.behind;
+        this.behind = newBehind;
+        updatePanelColor(newBehind, panelWidthDp);
+        if (isCcGrid && ccGrid != null) {
+            for (int i = 0; i < ccGrid.getChildCount(); i++) {
+                View t = ccGrid.getChildAt(i);
+                float r = (t.getTag() instanceof Float)
+                        ? (Float) t.getTag()
+                        : (t.getHeight() > 0 ? t.getHeight() / 2f : Ui.dp(CC_RADIUS));
+                applyTileFrost(t, newBehind, r);
+            }
+        } else {
+            applyPanelFrost(newBehind);
+        }
+        if (oldBehind != null && oldBehind != newBehind) {
+            recycleBitmap(oldBehind);
+        }
+    }
+
+    private void updatePanelColor(Bitmap snapSource, int widthDp) {
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        panelColor = Glass.snapshotColor(snapSource,
+                screenW - Ui.dp(28) - Ui.dp(widthDp),
+                Ui.dp(28 + ControlBar.HEIGHT + 10),
+                Ui.dp(widthDp),
+                Ui.dp(240),
+                screenW,
+                screenH);
+    }
+
+    private void applyPanelFrost(Bitmap snapSource) {
         int cl = GlassConfig.clarity();
-        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
+        Bitmap snap = GlassConfig.lighterMode() ? null : snapSource;
         GlassOptics popOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(card, snap, Ui.dp(RADIUS),
                 GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), popOptics);
         if (snap != null) fd.bakeRefractionAsync(snap, popOptics);
+        Drawable oldBg = card.getBackground();
         card.setBackground(fd);
-        card.setOutlineProvider(panelOutline);
-        card.setElevation(Ui.dp(20));
-        card.setPadding(Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET), Ui.dp(INSET - GAP));
-        this.behind = behind;
-        return this;
+        if (oldBg instanceof FrostDrawable) {
+            ((FrostDrawable) oldBg).releaseRefracted();
+        }
     }
 
-    private Bitmap behind;
+    private void applyTileFrost(View t, Bitmap snapSource, float r) {
+        int cl = GlassConfig.clarity();
+        Bitmap snap = GlassConfig.lighterMode() ? null : snapSource;
+        GlassOptics tileOptics = GlassOptics.clearPill(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
+        int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
+        int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+        FrostDrawable fd = new FrostDrawable(t, snap, r, washTop, washBottom,
+                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), tileOptics);
+        if (snap != null) fd.bakeRefractionAsync(snap, tileOptics);
+        Drawable oldBg = t.getBackground();
+        t.setBackground(fd);
+        if (oldBg instanceof FrostDrawable) {
+            ((FrostDrawable) oldBg).releaseRefracted();
+        }
+    }
+
+    private void recycleBitmap(Bitmap b) {
+        if (b == null || b.isRecycled()) return;
+        if (isAttachedToWindow()) {
+            post(() -> {
+                if (!b.isRecycled()) b.recycle();
+            });
+        } else {
+            b.recycle();
+        }
+    }
 
     Dropdown header(int icon, CharSequence title, CharSequence subtitle) {
-        LinearLayout h = line(icon, title, subtitle, 0, false);
+        LinearLayout h = line(icon, title, subtitle, false);
         h.setPadding(Ui.dp(10), Ui.dp(2), Ui.dp(10), Ui.dp(8));
         card.addView(h);
         View div = new View(getContext());
@@ -122,7 +204,7 @@ final class Dropdown extends FrameLayout {
     }
 
     Dropdown row(int icon, CharSequence title, CharSequence subtitle, Runnable click) {
-        LinearLayout r = line(icon, title, subtitle, 0x26FFFFFF, true);
+        LinearLayout r = line(icon, title, subtitle, true);
         r.setOnClickListener(v -> {
             triggerCardGlow(v);
             click.run();
@@ -149,7 +231,7 @@ final class Dropdown extends FrameLayout {
             LinearLayout t = new LinearLayout(getContext());
             t.setOrientation(LinearLayout.VERTICAL);
             t.setGravity(Gravity.CENTER);
-            t.setBackground(Glass.glassButton(ROW_RADIUS, 0x26FFFFFF));
+            t.setBackground(Glass.clearCard(ROW_RADIUS, panelColor));
             t.setFocusable(true);
             t.setOnClickListener(v -> {
                 triggerCardGlow(v);
@@ -158,12 +240,12 @@ final class Dropdown extends FrameLayout {
             Glass.lift(t, 1f);
             ImageView iv = new ImageView(getContext());
             iv.setImageResource(icons[i]);
-            iv.setImageTintList(Glass.ON_GLASS);
+            iv.setImageTintList(Glass.FG);
             iv.setDuplicateParentStateEnabled(true);
             t.addView(iv, new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18)));
             if (labels[i] != null) {
                 TextView l = text(10.5f, 600, 0);
-                l.setTextColor(Glass.ON_GLASS);
+                l.setTextColor(Glass.FG);
                 l.setDuplicateParentStateEnabled(true);
                 l.setText(labels[i]);
                 l.setGravity(Gravity.CENTER);
@@ -193,6 +275,7 @@ final class Dropdown extends FrameLayout {
     private GridLayout ccGrid;
 
     Dropdown ccGrid() {
+        isCcGrid = true;
         releaseViewFrost(card);
         card.setOutlineProvider(null);
         card.setElevation(0);
@@ -210,18 +293,10 @@ final class Dropdown extends FrameLayout {
         int h = Ui.dp(rowSpan * CC_UNIT + (rowSpan - 1) * CC_GAP);
         // Rounded square for the big tile; capsules and circles (radius = half height) otherwise.
         final float r = rowSpan > 1 ? Ui.dp(CC_RADIUS) : h / 2f;
-        int cl = GlassConfig.clarity();
-        Bitmap snap = GlassConfig.lighterMode() ? null : behind;
-        int washTop = GlassConfig.ccWashTop(cl);
-        int washBottom = GlassConfig.ccWashBottom(cl);
-        GlassOptics popOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
-        FrostDrawable fd = new FrostDrawable(t, snap, r, washTop, washBottom,
-                GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), popOptics);
-        // Small control-center tiles use the lightweight shader material rather than
-        // launching a full optical bake per tile.
-        t.setBackground(fd);
+        t.setTag(r);
+        applyTileFrost(t, behind, r);
         StateListDrawable fg = new StateListDrawable();
-        fg.addState(new int[] {android.R.attr.state_focused}, litPx(r));
+        fg.addState(new int[] {android.R.attr.state_focused}, Glass.settingsWhitePx(r));
         fg.setEnterFadeDuration(150);
         fg.setExitFadeDuration(150);
         t.setForeground(fg);
@@ -248,13 +323,7 @@ final class Dropdown extends FrameLayout {
         return t;
     }
 
-    private static android.graphics.drawable.GradientDrawable litPx(float radiusPx) {
-        android.graphics.drawable.GradientDrawable on = Glass.glassLit(0);
-        on.setCornerRadius(radiusPx);
-        return on;
-    }
-
-    private ImageView ccIcon(int res, int sizeDp, android.content.res.ColorStateList tint) {
+    private ImageView ccIcon(int res, int sizeDp, ColorStateList tint) {
         ImageView iv = new ImageView(getContext());
         iv.setImageResource(res);
         iv.setImageTintList(tint);
@@ -268,9 +337,9 @@ final class Dropdown extends FrameLayout {
         LinearLayout t = (LinearLayout) ccTile(row, col, 2, 2, click);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setGravity(Gravity.CENTER);
-        t.addView(ccIcon(icon, 38, Glass.ON_GLASS));
+        t.addView(ccIcon(icon, 38, Glass.FG));
         TextView l = text(11, 640, 0);
-        l.setTextColor(Glass.ON_GLASS);
+        l.setTextColor(Glass.FG);
         l.setDuplicateParentStateEnabled(true);
         l.setText(label);
         l.setGravity(Gravity.CENTER);
@@ -285,8 +354,8 @@ final class Dropdown extends FrameLayout {
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(Ui.dp(14), 0, Ui.dp(10), 0);
         // White icons turn dark on the white focused tile; coloured ones keep their colour.
-        int focusedTint = iconTint;
-        t.addView(ccIcon(icon, 20, new android.content.res.ColorStateList(
+        int focusedTint = iconTint == 0xFFFFFFFF ? 0xFF000000 : iconTint;
+        t.addView(ccIcon(icon, 20, new ColorStateList(
                 new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
                 new int[] {focusedTint, iconTint})));
         LinearLayout col2 = new LinearLayout(getContext());
@@ -296,7 +365,7 @@ final class Dropdown extends FrameLayout {
         cl.leftMargin = Ui.dp(9);
         t.addView(col2, cl);
         TextView a = text(11, 640, 0);
-        a.setTextColor(Glass.ON_GLASS);
+        a.setTextColor(Glass.FG);
         a.setDuplicateParentStateEnabled(true);
         a.setText(title);
         if (status == null) {  // title-only tiles wrap to two lines, like "Do Not / Disturb"
@@ -306,9 +375,9 @@ final class Dropdown extends FrameLayout {
         col2.addView(a);
         if (status == null) return a;
         TextView b = text(9.5f, 500, 0);
-        b.setTextColor(new android.content.res.ColorStateList(
+        b.setTextColor(new ColorStateList(
                 new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {0xB3FFFFFF, 0x99FFFFFF}));
+                new int[] {0xB3000000, 0xCCFFFFFF}));
         b.setDuplicateParentStateEnabled(true);
         b.setText(status);
         b.setPadding(0, Ui.dp(2), 0, 0);
@@ -320,7 +389,7 @@ final class Dropdown extends FrameLayout {
     Dropdown ccSmall(int row, int col, int icon, Runnable click) {
         LinearLayout t = (LinearLayout) ccTile(row, col, 1, 1, click);
         t.setGravity(Gravity.CENTER);
-        t.addView(ccIcon(icon, 19, Glass.ON_GLASS));
+        t.addView(ccIcon(icon, 19, Glass.FG));
         return this;
     }
 
@@ -445,7 +514,9 @@ final class Dropdown extends FrameLayout {
 
     private void finishHide() {
         setVisibility(GONE);
-        behind = null;
+        Bitmap oldBehind = this.behind;
+        this.behind = null;
+        isCcGrid = false;
         cancelChildAnimations();
         card.setAlpha(1f);
         card.setScaleX(1f);
@@ -453,6 +524,7 @@ final class Dropdown extends FrameLayout {
         card.setTranslationY(0f);
         releaseFrosts();
         card.removeAllViews();
+        recycleBitmap(oldBehind);
     }
 
     private void cancelChildAnimations() {
@@ -517,12 +589,18 @@ final class Dropdown extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         open = false;
+        isCcGrid = false;
         if (panelAnim != null) {
             panelAnim.cancel();
             panelAnim = null;
         }
         cancelChildAnimations();
         releaseFrosts();
+        Bitmap oldBehind = this.behind;
+        this.behind = null;
+        if (oldBehind != null && !oldBehind.isRecycled()) {
+            oldBehind.recycle();
+        }
         super.onDetachedFromWindow();
     }
 
@@ -538,22 +616,22 @@ final class Dropdown extends FrameLayout {
         return null;
     }
 
-    private LinearLayout line(int icon, CharSequence title, CharSequence subtitle, int fill, boolean focusable) {
+    private LinearLayout line(int icon, CharSequence title, CharSequence subtitle, boolean focusable) {
         Context c = getContext();
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(Ui.dp(10), 0, Ui.dp(10), 0);
         if (focusable) {
-            r.setBackground(Glass.glassButton(ROW_RADIUS, fill));
+            r.setBackground(Glass.clearCard(ROW_RADIUS, panelColor));
             r.setFocusable(true);
             Glass.lift(r, 1f);
         }
         ImageView iv = new ImageView(c);
         iv.setImageResource(icon);
-        iv.setImageTintList(focusable ? new android.content.res.ColorStateList(
+        iv.setImageTintList(focusable ? new ColorStateList(
                 new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {0xFF0A84FF, 0xFF64B5FF}) : android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+                new int[] {0xFF0A84FF, 0xFF64B5FF}) : ColorStateList.valueOf(0xFFFFFFFF));
         iv.setDuplicateParentStateEnabled(true);
         r.addView(iv, new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18)));
         LinearLayout col = new LinearLayout(c);
@@ -563,15 +641,17 @@ final class Dropdown extends FrameLayout {
         cl.leftMargin = Ui.dp(12);
         r.addView(col, cl);
         TextView t = text(focusable ? 11 : 12.5f, 640, 0);
-        t.setTextColor(Glass.ON_GLASS);
+        t.setTextColor(focusable ? Glass.FG : Glass.ON_GLASS);
         t.setDuplicateParentStateEnabled(true);
         t.setText(title);
         col.addView(t);
         if (!TextUtils.isEmpty(subtitle)) {
             TextView s = text(9.5f, 500, 0);
-            s.setTextColor(new android.content.res.ColorStateList(
-                    new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                    new int[] {0xB3FFFFFF, 0x99FFFFFF}));
+            s.setTextColor(focusable
+                    ? new ColorStateList(
+                            new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+                            new int[] {0xB3000000, 0xCCFFFFFF})
+                    : ColorStateList.valueOf(0x99FFFFFF));
             s.setDuplicateParentStateEnabled(true);
             s.setText(subtitle);
             s.setPadding(0, Ui.dp(1.5f), 0, 0);

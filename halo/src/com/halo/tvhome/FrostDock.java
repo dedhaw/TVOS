@@ -23,6 +23,9 @@ import android.view.View;
 final class FrostDock extends View implements Choreographer.FrameCallback {
     private static final float GLOW_HOLD_SEC = 0.16f;
     private static final float LIGHT_EPS = 0.002f;
+    private static final int[] LIVE_DOCK_TINT = {
+            0x66121620, 0x5A121620, 0x4E121620, 0x42121620, 0x36121620
+    };
 
     private final Paint frost = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint refracted = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -77,6 +80,8 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
     float radius;
     /** When true, scroll state is active — use the screen-space shader instead of refraction. */
     private boolean scrolling;
+    /** When true, live TV preview renders behind the dock instead of static wallpaper bitmaps. */
+    private boolean liveVideo;
 
     FrostDock(Context c) {
         super(c);
@@ -136,6 +141,24 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
         if (scrolling == s) return;
         scrolling = s;
         invalidate();
+    }
+
+    /** Switches between static wallpaper frost/refraction and translucent glass over live video. */
+    void setLiveVideo(boolean live) {
+        if (liveVideo == live) return;
+        liveVideo = live;
+        tint.setColor(dockTintColor(GlassConfig.clarity()));
+        invalidate();
+    }
+
+    private static int liveDockTint(int cl) {
+        if (GlassConfig.lighterMode()) return 0xA8121620;
+        return LIVE_DOCK_TINT[Math.max(0, Math.min(4, cl - 1))];
+    }
+
+    private int dockTintColor(int cl) {
+        if (liveVideo) return liveDockTint(cl);
+        return GlassConfig.lighterMode() ? GlassConfig.dockTintLighter(cl) : GlassConfig.dockTint(cl);
     }
 
     /** Re-applies paints after a GlassConfig change (clarity, lighter mode, refraction). */
@@ -335,7 +358,7 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
         focusRimPaint.setStrokeWidth(focusRimW);
         focusRimHalf = focusRimW * 0.5f;
 
-        tint.setColor(GlassConfig.lighterMode() ? GlassConfig.dockTintLighter(cl) : GlassConfig.dockTint(cl));
+        tint.setColor(dockTintColor(cl));
         sheen.setShader(new LinearGradient(0, 0, w * 0.40f, h,
                 new int[] {GlassConfig.sheenTop(cl), 0x0CFFFFFF, 0x03FFFFFF, GlassConfig.sheenBottom(cl)},
                 new float[] {0f, 0.36f, 0.72f, 1f}, Shader.TileMode.CLAMP));
@@ -381,10 +404,10 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
         r.set(0, 0, w, h);
         // Refracted backdrop: drawn at rest, not scrolling, when refraction is enabled and the
         // baked lens still matches this view's current geometry.
-        boolean useRefracted = refractedShader != null && refractedBmp != null && !refractedBmp.isRecycled()
-                && !scrolling && GlassConfig.refract() && !GlassConfig.lighterMode()
-                && bakedW > 0 && bakedH > 0 && w == bakedW && h == bakedH
-                && Math.abs(radius - bakedRadius) <= 0.75f;
+        boolean useRefracted = !liveVideo && refractedShader != null && refractedBmp != null
+                && !refractedBmp.isRecycled() && !scrolling && GlassConfig.refract()
+                && !GlassConfig.lighterMode() && bakedW > 0 && bakedH > 0
+                && w == bakedW && h == bakedH && Math.abs(radius - bakedRadius) <= 0.75f;
         if (useRefracted) {
             m.reset();
             m.setScale(w / (float) refractedBmp.getWidth(), h / (float) refractedBmp.getHeight());
@@ -394,7 +417,7 @@ final class FrostDock extends View implements Choreographer.FrameCallback {
             return;
         }
 
-        if (shader != null && frostBmp != null && !frostBmp.isRecycled()) {
+        if (!liveVideo && shader != null && frostBmp != null && !frostBmp.isRecycled()) {
             getLocationOnScreen(loc);
             m.setTranslate(-loc[0], -loc[1]);
             shader.setLocalMatrix(m);

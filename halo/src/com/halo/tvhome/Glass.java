@@ -36,8 +36,12 @@ final class Glass {
     }
 
     private static LiquidGlassDrawable settingsWhite(float radiusDp) {
+        return settingsWhitePx(Ui.dp(radiusDp));
+    }
+
+    static LiquidGlassDrawable settingsWhitePx(float radiusPx) {
         return new LiquidGlassDrawable(
-                Ui.dp(radiusDp),
+                radiusPx,
                 0xFFFFFFFF, 0xFFF2F4FA,
                 0xFFFFFFFF, 0xB8FFFFFF, 0xE0FFFFFF,
                 true, false);
@@ -228,6 +232,36 @@ final class Glass {
                 Math.round(b / (float) n * (1f - a) + Color.blue(tint) * a));
     }
 
+    /**
+     * Average colour of a screen-space {@link Bitmap} snapshot at the given screen rect.
+     * Reads a sparse grid of pixels; returns a neutral dark fallback if the snapshot is unavailable.
+     */
+    static int snapshotColor(Bitmap snap, int screenLeft, int screenTop, int width, int height,
+                             int screenW, int screenH) {
+        if (snap == null || snap.isRecycled()
+                || screenW <= 0 || screenH <= 0 || width <= 0 || height <= 0) {
+            return 0xFF161A24;
+        }
+        int sw = snap.getWidth(), sh = snap.getHeight();
+        if (sw <= 0 || sh <= 0) return 0xFF161A24;
+        final int cols = 8, rows = 8;
+        int r = 0, g = 0, b = 0;
+        for (int y = 0; y < rows; y++) {
+            float sy = screenTop + height * (2f * y + 1f) / (2f * rows);
+            int py = Math.max(0, Math.min(sh - 1, Math.round(sy * sh / screenH)));
+            for (int x = 0; x < cols; x++) {
+                float sx = screenLeft + width * (2f * x + 1f) / (2f * cols);
+                int px = Math.max(0, Math.min(sw - 1, Math.round(sx * sw / screenW)));
+                int c = snap.getPixel(px, py);
+                r += Color.red(c);
+                g += Color.green(c);
+                b += Color.blue(c);
+            }
+        }
+        int n = cols * rows;
+        return Color.rgb(r / n, g / n, b / n);
+    }
+
     /** Category rail row: transparent idle, layered glass wash when active, crisp white when focused. */
     static Drawable settingsCategory(float radiusDp, boolean active) {
         StateListDrawable s = new StateListDrawable();
@@ -279,10 +313,15 @@ final class Glass {
                 (scaleX, scaleY, press, glow, light) -> {
                     View view = viewRef.get();
                     if (view == null) return;
-                    LiquidGlassDrawable lg = LiquidGlassDrawable.findIn(view.getBackground());
-                    if (lg != null) {
-                        lg.setGlow(glow);
-                        lg.setLight(light);
+                    LiquidGlassDrawable lgBg = LiquidGlassDrawable.findIn(view.getBackground());
+                    if (lgBg != null) {
+                        lgBg.setGlow(glow);
+                        lgBg.setLight(light);
+                    }
+                    LiquidGlassDrawable lgFg = LiquidGlassDrawable.findIn(view.getForeground());
+                    if (lgFg != null && lgFg != lgBg) {
+                        lgFg.setGlow(glow);
+                        lgFg.setLight(light);
                     }
                 });
         v.setOnFocusChangeListener((view, hasFocus) -> {
