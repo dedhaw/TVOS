@@ -112,18 +112,33 @@ final class WallpaperPicker extends FrameLayout {
     }
 
     void open(Bitmap snapshot) {
-        if (released) return;
-        clearBackdrop();
-        Bitmap oldSnapshot = behind;
-        behind = snapshot;
-        if (oldSnapshot != snapshot) recycle(oldSnapshot);
-        applyBackdrop();
+        if (released) {
+            recycle(snapshot);
+            return;
+        }
+        swapBackdrop(snapshot);
         open = true;
         setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
         generation++;
         buildGrid(generation);
         setVisibility(VISIBLE);
         post(this::focusDefault);
+    }
+
+    void refreshBackdrop(Bitmap snapshot) {
+        if (!open || released) {
+            recycle(snapshot);
+            return;
+        }
+        swapBackdrop(snapshot);
+    }
+
+    private void swapBackdrop(Bitmap snapshot) {
+        clearBackdrop();
+        Bitmap oldSnapshot = behind;
+        behind = snapshot;
+        if (oldSnapshot != snapshot) recycle(oldSnapshot);
+        applyBackdrop();
     }
 
     void close() {

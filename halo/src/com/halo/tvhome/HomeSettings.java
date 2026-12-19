@@ -267,6 +267,29 @@ final class HomeSettings extends FrameLayout {
         }
     }
 
+    /** Refreshes the glass backdrop while Settings is open without replaying the open animation. */
+    void refreshBackdrop(Bitmap snapshot) {
+        if (!open) {
+            if (snapshot != null && !snapshot.isRecycled()) snapshot.recycle();
+            return;
+        }
+        swapBackdrop(snapshot);
+    }
+
+    private void swapBackdrop(Bitmap behind) {
+        releaseBackdropFrost();
+        final Bitmap stale = this.lastBehind;
+        this.lastBehind = behind;
+        if (stale != null && stale != behind && !stale.isRecycled()) {
+            if (isAttachedToWindow()) {
+                post(() -> { if (!stale.isRecycled()) stale.recycle(); });
+            } else {
+                stale.recycle();
+            }
+        }
+        applyBackdropGlass();
+    }
+
     /** Opens the overlay. @param behind a blurred snapshot of the home screen (or null). */
     void open(Bitmap behind) {
         if (panelAnim != null) {
@@ -274,13 +297,7 @@ final class HomeSettings extends FrameLayout {
             panelAnim = null;
         }
         animate().cancel();
-        releaseBackdropFrost();
-        final Bitmap stale = this.lastBehind;
-        if (stale != null && stale != behind && !stale.isRecycled()) {
-            post(() -> { if (!stale.isRecycled()) stale.recycle(); });
-        }
-        this.lastBehind = behind;
-        applyBackdropGlass();
+        swapBackdrop(behind);
         open = true;
         setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
         reordering = false;

@@ -122,6 +122,7 @@ public final class InputActivity extends Activity {
     private LinearLayout dockRow;
 
     private Bitmap wallScreen, wallDock;
+    private String loadedWallpaper;
     /** Average colour of the bar behind the cards; dark until the wallpaper frost arrives. */
     private int barColor = 0xFF000000;
     private int lastDockW, lastDockH, lastRightW, lastRightH;
@@ -797,6 +798,16 @@ public final class InputActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        String currentWall = Scenery.resolveName(this,
+                prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        if (loadedWallpaper != null && !loadedWallpaper.equals(currentWall)) {
+            loadBackdropAndGlass();
+        }
+    }
+
+    @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (!isFinishing() && !Guard.isPaused()) {
@@ -1052,6 +1063,7 @@ public final class InputActivity extends Activity {
     private void loadBackdropAndGlass() {
         final String wallName = Scenery.resolveName(this,
                 prefs.getString("wallpaper", Scenery.DEFAULT_WALLPAPER));
+        loadedWallpaper = wallName;
         final DisplayMetrics dm = getResources().getDisplayMetrics();
 
         worker.execute(() -> {
@@ -1071,6 +1083,8 @@ public final class InputActivity extends Activity {
                     recycleBitmap(dock);
                     return;
                 }
+                Bitmap prevScreen = wallScreen;
+                Bitmap prevDock = wallDock;
                 wallScreen = screen;
                 wallDock = dock;
 
@@ -1078,10 +1092,18 @@ public final class InputActivity extends Activity {
                 backdrop.refreshGlass();
 
                 dockGlass.setFrost(wallDock);
+                dockGlass.clearRefracted();
                 dockGlass.refreshGlass();
 
                 applyPillFrost(topRightPill, null);
                 scheduleGlassBake();
+
+                if (prevScreen != null && prevScreen != wallScreen) {
+                    recycleBitmap(prevScreen);
+                }
+                if (prevDock != null && prevDock != wallDock) {
+                    recycleBitmap(prevDock);
+                }
             });
         });
     }

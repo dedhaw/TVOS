@@ -64,6 +64,7 @@ final class InputsController {
 
     private static final String FAILED = "Could not open input";
     private static final String NO_SIGNAL = "No signal";
+    private static final int LIVE_BAR_COLOR = 0xFF181C26;
 
     private final Activity act;
     private final FrameLayout tvLayer;
@@ -114,6 +115,7 @@ final class InputsController {
     private Bitmap dockFrost;
     /** Average colour of the bar behind the cards; dark until the wallpaper frost arrives. */
     private int barColor = 0xFF000000;
+    private boolean liveGlass;
     private Bitmap dockRefracted;
     private int dockRefrW, dockRefrH, dockRefrL, dockRefrT;
     private float dockRefrR;
@@ -253,6 +255,17 @@ final class InputsController {
 
         ensureTvView();
         populateDockCards();
+        liveGlass = false;
+        if (dockGlass != null) {
+            dockGlass.setLiveVideo(false);
+            dockGlass.post(() -> {
+                if (!destroyed && active) {
+                    retintCards();
+                    scheduleDockGlassBake();
+                }
+            });
+        }
+        applyPillFrost(topRightPill);
         registerClock();
 
         AudioManager am = (AudioManager) act.getSystemService(Context.AUDIO_SERVICE);
@@ -273,6 +286,7 @@ final class InputsController {
 
         host.onInputsModeChanged(true, false);
         dockRow.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        setLiveGlass(false);
         host.onLiveVideoChanged(false);
 
         animatePreviewIn();
@@ -318,6 +332,7 @@ final class InputsController {
 
     void onDestroy() {
         destroyed = true;
+        liveGlass = false;
         dockBakeGen.incrementAndGet();
         exitImmediate();
         ui.removeCallbacksAndMessages(null);
@@ -463,7 +478,7 @@ final class InputsController {
                 boolean resized = lastRightW > 0;
                 lastRightW = w;
                 lastRightH = h;
-                if (dockFrost != null && !dockFrost.isRecycled()
+                if ((liveGlass || (dockFrost != null && !dockFrost.isRecycled()))
                         && (resized || !(topRightPill.getBackground() instanceof FrostDrawable))) {
                     applyPillFrost(topRightPill);
                 }
@@ -647,10 +662,12 @@ final class InputsController {
             if (entry.id.equals(tunedId)) {
                 cancelPreviewTune();
                 previewVeiled = false;
+                setLiveGlass(videoLive);
                 host.onLiveVideoChanged(videoLive);
             } else {
                 if (videoLive && !previewVeiled) {
                     previewVeiled = true;
+                    setLiveGlass(false);
                     host.onLiveVideoChanged(false);
                 }
                 schedulePreviewTune(index);
@@ -685,6 +702,7 @@ final class InputsController {
                 boolean wasLive = videoLive;
                 videoLive = false;
                 lastErrorText = null;
+                setLiveGlass(false);
                 host.onLiveVideoChanged(false);
                 showFullName(chosen.label);
                 if (wasLive) {
@@ -730,7 +748,10 @@ final class InputsController {
         videoLive = false;
         previewVeiled = false;
         lastErrorText = null;
-        if (needsVeilDelay) host.onLiveVideoChanged(false);
+        if (needsVeilDelay) {
+            setLiveGlass(false);
+            host.onLiveVideoChanged(false);
+        }
         fullStatus.setVisibility(View.GONE);
 
         act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -790,12 +811,14 @@ final class InputsController {
             lastErrorText = null;
             act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             fullStatus.setVisibility(View.GONE);
+            setLiveGlass(true);
             host.onLiveVideoChanged(true);
         } else {
             videoLive = false;
             previewVeiled = false;
             lastErrorText = text;
             act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setLiveGlass(false);
             host.onLiveVideoChanged(false);
             if (fullscreen) {
                 fullStatus.setText(text);
@@ -887,6 +910,7 @@ final class InputsController {
             }
             showFullName(chosen.label);
         } else {
+            setLiveGlass(false);
             host.onLiveVideoChanged(false);
             tuneTo(chosen.id);
             showFullName(chosen.label);
@@ -1061,6 +1085,8 @@ final class InputsController {
         lastErrorText = null;
         for (CardHolder h : cards) h.card.cancelAnim();
 
+        liveGlass = false;
+        if (dockGlass != null) dockGlass.setLiveVideo(false);
         host.onLiveVideoChanged(false);
         host.onInputsModeChanged(false, false);
     }
@@ -1176,15 +1202,34 @@ final class InputsController {
         return 0;
     }
 
+    private void setLiveGlass(boolean live) {
+        if (destroyed) return;
+        boolean changed = (liveGlass != live);
+        liveGlass = live;
+        if (dockGlass != null) dockGlass.setLiveVideo(live);
+        if (changed) {
+            applyPillFrost(topRightPill);
+            retintCards();
+        }
+    }
+
     private void applyPillFrost(View pill) {
-        if (destroyed || pill == null || dockFrost == null || dockFrost.isRecycled()) return;
+        if (destroyed || pill == null) return;
+        if (!liveGlass && (dockFrost == null || dockFrost.isRecycled())) return;
         Drawable oldBg = pill.getBackground();
         float r = Ui.dp(ControlBar.HEIGHT / 2f);
         int cl = GlassConfig.clarity();
-        Bitmap snap = GlassConfig.lighterMode() ? null : dockFrost;
+        Bitmap snap = (liveGlass || GlassConfig.lighterMode()) ? null : dockFrost;
         GlassOptics pillOptics = GlassOptics.clearPill(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
-        int washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
-        int washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+        int washTop;
+        int washBottom;
+        if (liveGlass) {
+            washTop = GlassConfig.lighterMode() ? 0xC80C1018 : 0x52121620;
+            washBottom = GlassConfig.lighterMode() ? 0xD80A0E16 : 0x620E121C;
+        } else {
+            washTop = GlassConfig.lighterMode() ? 0xD90A0A0C : GlassConfig.pillWashTop(cl);
+            washBottom = GlassConfig.lighterMode() ? 0xE60A0A0C : GlassConfig.pillWashBottom(cl);
+        }
         FrostDrawable fd = new FrostDrawable(pill, snap, r, washTop, washBottom,
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), pillOptics);
         if (snap != null) {
@@ -1198,12 +1243,17 @@ final class InputsController {
 
     /** Matches the idle cards to the bar behind them; runs only when the frost or layout changes. */
     private void retintCards() {
-        if (dockFrost == null || dockFrost.isRecycled()) return;
-        int w = dockGlass.getWidth(), h = dockGlass.getHeight();
-        if (w <= 0 || h <= 0) return;
-        int[] p = new int[2];
-        restingPosition(dockGlass, p);
-        int color = Glass.barColor(dockFrost, p[0], p[1], w, h);
+        final int color;
+        if (liveGlass) {
+            color = LIVE_BAR_COLOR;
+        } else {
+            if (dockFrost == null || dockFrost.isRecycled() || dockGlass == null) return;
+            int w = dockGlass.getWidth(), h = dockGlass.getHeight();
+            if (w <= 0 || h <= 0) return;
+            int[] p = new int[2];
+            restingPosition(dockGlass, p);
+            color = Glass.barColor(dockFrost, p[0], p[1], w, h);
+        }
         if (color == barColor) return;
         barColor = color;
         for (CardHolder holder : cards) {
