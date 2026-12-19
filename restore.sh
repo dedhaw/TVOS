@@ -127,6 +127,8 @@ done
 echo "Restoring Fire OS screensaver and animation scales ..."
 adb_cmd shell settings put secure screensaver_components com.amazon.ftv.screensaver/.app.services.ScreensaverService
 adb_cmd shell settings put secure screensaver_enabled 1
+echo "Restoring Fire OS volume bar ..."
+adb_cmd shell settings put global systemui_volume_controller 1
 adb_cmd shell settings put global window_animation_scale 1.0
 adb_cmd shell settings put global transition_animation_scale 1.0
 adb_cmd shell settings put global animator_duration_scale 1.0
