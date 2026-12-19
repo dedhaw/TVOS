@@ -41,7 +41,10 @@ final class Splash extends FrameLayout {
         title.setTypeface(Ui.font(300));
         title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.dp(64));
         title.setLetterSpacing(0.02f);
-        mark.addView(title);
+        title.setGravity(Gravity.CENTER_HORIZONTAL);
+        // Full width: variable-weight Inter under-measures WRAP_CONTENT and clips the last glyph.
+        mark.addView(title, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView by = new TextView(c);
         by.setText("made by Dev");
@@ -49,13 +52,14 @@ final class Splash extends FrameLayout {
         by.setTypeface(Ui.font(500));
         by.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.dp(18));
         by.setLetterSpacing(0.12f);
+        by.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Ui.dp(10);
         mark.addView(by, lp);
 
         addView(mark, new FrameLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         setVisibility(GONE);
     }
 
