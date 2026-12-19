@@ -1007,6 +1007,39 @@ final class Art {
         return s;
     }
 
+    /** Builds the full-screen Now Playing backdrop from {@code crop} without recycling it. */
+    static Bitmap coverBackdrop(Bitmap crop, android.util.DisplayMetrics dm) {
+        int w = dm.widthPixels, h = dm.heightPixels;
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Bitmap drawSrc = crop;
+        if (crop.getWidth() < 500) {
+            Bitmap s = Bitmap.createScaledBitmap(crop, 960, 540, true);
+            if (s == crop) {
+                s = s.copy(Bitmap.Config.ARGB_8888, true);
+            } else if (!s.isMutable()) {
+                Bitmap copy = s.copy(Bitmap.Config.ARGB_8888, true);
+                s.recycle();
+                s = copy;
+            }
+            blurInPlace(s, 1, 1);
+            drawSrc = s;
+        }
+        try {
+            float scale = Math.max(w / (float) drawSrc.getWidth(), h / (float) drawSrc.getHeight());
+            Matrix m = new Matrix();
+            m.setScale(scale, scale);
+            m.postTranslate((w - drawSrc.getWidth() * scale) * 0.5f,
+                    (h - drawSrc.getHeight() * scale) * 0.5f);
+            new Canvas(out).drawBitmap(drawSrc, m,
+                    new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG));
+        } finally {
+            if (drawSrc != crop && !drawSrc.isRecycled()) {
+                drawSrc.recycle();
+            }
+        }
+        return dim(scrim(out), 0x4D000000);
+    }
+
     /** Box-blurs {@code b} in place and applies Liquid Glass vibrant saturation and luminance lift. */
     static Bitmap vibrantBlur(Bitmap b, int radius, int passes) {
         if (b == null || b.isRecycled()) return b;
