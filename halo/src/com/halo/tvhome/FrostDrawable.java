@@ -9,6 +9,8 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -216,6 +218,38 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
 
     private BitmapShader shader;
     private Bitmap frostBmp;
+    /**
+     * Second shader slot: HomeActivity's live glass loop double-buffers two bitmaps, so caching
+     * one shader per buffer identity lets every 10 Hz tick re-bind without allocating. A
+     * {@link BitmapShader} samples the bitmap's live pixels, so reuse never serves stale content.
+     */
+    private BitmapShader frostAltShader;
+    private Bitmap frostAltBmp;
+
+    /*
+     * Reusable live-bake input. Written on the main thread only while no live bake is reading it
+     * (liveWorkBusy == false, which liveBakeInFlight also implies); recycled either by
+     * releaseRefracted() when idle or by the bake thread when it finishes after a release.
+     */
+    private final Object liveWorkLock = new Object();
+    private Bitmap liveWorkBmp;          // guarded by liveWorkLock
+    private Canvas liveWorkCanvas;       // guarded by liveWorkLock
+    private boolean liveWorkBusy;        // guarded by liveWorkLock
+    private boolean liveWorkReleased;    // guarded by liveWorkLock
+    private final Rect liveWorkDst = new Rect();
+    private final Paint liveCopyPaint = new Paint();
+
+    /*
+     * Parameters of the single in-flight live bake (one per drawable, gated by liveBakeInFlight).
+     * Written on the main thread before EXECUTOR.execute() (happens-before the task) and read
+     * back on the main thread in liveBakeDone (host.post gives happens-before for the result).
+     */
+    private Bitmap liveJobSrc;
+    private boolean liveJobOwnsSrc;
+    private GlassOptics liveJobOptics;
+    private int liveJobGen, liveJobW, liveJobH, liveJobLeft, liveJobTop, liveJobSw, liveJobSh;
+    private float liveJobRad;
+    private Bitmap liveJobResult;
     private Bitmap refractedBmp;
     private Bitmap prevRefractedBmp;
     private float bakedAspect;
@@ -289,6 +323,60 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         }
     };
 
+    /** Off-thread live re-bake; reused every tick (no per-tick lambda allocation). */
+    private final Runnable liveBakeTask = new Runnable() {
+        @Override
+        public void run() {
+            final Bitmap src = liveJobSrc;
+            final boolean owns = liveJobOwnsSrc;
+            final int gen = liveJobGen;
+            Bitmap baked = null;
+            try {
+                if (!released && gen == bakeGen && src != null && !src.isRecycled()) {
+                    baked = LiquidGlass.bakeFromSnapshot(src, liveJobSw, liveJobSh, liveJobLeft,
+                            liveJobTop, liveJobW, liveJobH, liveJobRad, liveJobOptics);
+                }
+            } catch (RuntimeException ignored) {
+                baked = null;
+            } finally {
+                // bakeFromSnapshot has finished reading src; hand the work buffer back (or
+                // recycle it if the drawable was released meanwhile).
+                finishLiveWork(src, owns);
+            }
+            liveJobResult = baked;
+            host.post(liveBakeDone);
+        }
+    };
+
+    /** Main-thread completion of {@link #liveBakeTask}; reused every tick. */
+    private final Runnable liveBakeDone = new Runnable() {
+        @Override
+        public void run() {
+            final Bitmap result = liveJobResult;
+            liveJobResult = null;
+            final int gen = liveJobGen;
+            final int w = liveJobW, h = liveJobH, left = liveJobLeft, top = liveJobTop;
+            final float rad = liveJobRad;
+            final GlassOptics o = liveJobOptics;
+            liveJobSrc = null;
+            liveJobOptics = null;
+            liveBakeInFlight = false;
+            boolean active = !released && gen == bakeGen && host.isAttachedToWindow()
+                    && host.getWidth() == w && host.getHeight() == h;
+            if (active && result != null) {
+                setRefracted(result, w, h, left, top, rad, o, LIVE_REFRACT_FADE_MS);
+                host.invalidate();
+            } else if (result != null && !result.isRecycled()) {
+                result.recycle();
+            }
+            if (liveBakePending && !released && host.isAttachedToWindow()
+                    && frostBmp != null && !frostBmp.isRecycled()) {
+                liveBakePending = false;
+                updateLiveSnapshot(frostBmp);
+            }
+        }
+    };
+
     FrostDrawable(View host, Bitmap snapshot, float radius, int washTop, int washBottom, int rimColor) {
         this(host, snapshot, radius, washTop, washBottom, rimColor, rimColor, rimColor, false);
     }
@@ -330,6 +418,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         this.clearPill = this.optics.clearPill;
         this.prismatic = optics != null ? this.optics.dispersion > 0f : GlassConfig.dispersion();
 
+        liveCopyPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
         wash.setStyle(Paint.Style.FILL);
         meniscus.setStyle(Paint.Style.FILL);
         caustic.setStyle(Paint.Style.FILL);
@@ -474,9 +563,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
             return;
         }
         if (sharp != null && !sharp.isRecycled()) {
-            this.frostBmp = sharp;
-            this.shader = new BitmapShader(sharp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            this.frost.setShader(shader);
+            bindFrostShader(sharp);
             int sw = host.getResources().getDisplayMetrics().widthPixels;
             this.scale = sw > 0 && sharp.getWidth() > 0 ? sw / (float) sharp.getWidth() : 1f;
         }
@@ -495,9 +582,7 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
      */
     void updateLiveSnapshot(Bitmap snapshot) {
         if (released || snapshot == null || snapshot.isRecycled()) return;
-        this.frostBmp = snapshot;
-        this.shader = new BitmapShader(snapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        this.frost.setShader(shader);
+        bindFrostShader(snapshot);
         int sw = host.getResources().getDisplayMetrics().widthPixels;
         int sh = host.getResources().getDisplayMetrics().heightPixels;
         this.scale = sw > 0 && snapshot.getWidth() > 0 ? sw / (float) snapshot.getWidth() : 1f;
@@ -517,52 +602,118 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
             invalidateSelf();
             return;
         }
-        final Bitmap workSnap;
-        try {
-            workSnap = snapshot.copy(Bitmap.Config.ARGB_8888, false);
-        } catch (RuntimeException e) {
-            return;
+        // The live buffers are rewritten by HomeActivity on the next tick, so the bake needs its
+        // own stable copy; reuse a per-drawable work bitmap instead of allocating one per tick.
+        Bitmap workSnap = copyIntoLiveWork(snapshot);
+        boolean ownsWork = false;
+        if (workSnap == null) {
+            try {
+                workSnap = snapshot.copy(Bitmap.Config.ARGB_8888, false);
+            } catch (RuntimeException e) {
+                return;
+            }
+            if (workSnap == null) return;
+            ownsWork = true;
         }
-        if (workSnap == null) return;
 
         liveBakeInFlight = true;
-        final int gen = ++bakeGen;
         restingPosition(host, loc);
-        final int left = loc[0];
-        final int top = loc[1];
-        final float rad = radius;
-        final GlassOptics o = optics;
+        liveJobSrc = workSnap;
+        liveJobOwnsSrc = ownsWork;
+        liveJobGen = ++bakeGen;
+        liveJobW = w;
+        liveJobH = h;
+        liveJobLeft = loc[0];
+        liveJobTop = loc[1];
+        liveJobSw = sw;
+        liveJobSh = sh;
+        liveJobRad = radius;
+        liveJobOptics = optics;
+        liveJobResult = null;
         try {
-            LiquidGlass.EXECUTOR.execute(() -> {
-                Bitmap baked = null;
-                try {
-                    if (!released && gen == bakeGen && !workSnap.isRecycled()) {
-                        baked = LiquidGlass.bakeFromSnapshot(workSnap, sw, sh, left, top, w, h, rad, o);
-                    }
-                } finally {
-                    if (!workSnap.isRecycled()) workSnap.recycle();
-                }
-                final Bitmap result = baked;
-                host.post(() -> {
-                    liveBakeInFlight = false;
-                    boolean active = !released && gen == bakeGen && host.isAttachedToWindow()
-                            && host.getWidth() == w && host.getHeight() == h;
-                    if (active && result != null) {
-                        setRefracted(result, w, h, left, top, rad, o, LIVE_REFRACT_FADE_MS);
-                        host.invalidate();
-                    } else if (result != null && !result.isRecycled()) {
-                        result.recycle();
-                    }
-                    if (liveBakePending && !released && host.isAttachedToWindow()
-                            && frostBmp != null && !frostBmp.isRecycled()) {
-                        liveBakePending = false;
-                        updateLiveSnapshot(frostBmp);
-                    }
-                });
-            });
+            LiquidGlass.EXECUTOR.execute(liveBakeTask);
         } catch (java.util.concurrent.RejectedExecutionException e) {
             liveBakeInFlight = false;
-            if (!workSnap.isRecycled()) workSnap.recycle();
+            liveJobSrc = null;
+            liveJobOptics = null;
+            finishLiveWork(workSnap, ownsWork);
+        }
+    }
+
+    /**
+     * Binds {@code b} as the frost backdrop, reusing a cached {@link BitmapShader} when the same
+     * bitmap was bound on one of the last two ticks (HomeActivity's double-buffered live frames).
+     */
+    private void bindFrostShader(Bitmap b) {
+        if (b == frostBmp && shader != null) {
+            frost.setShader(shader);
+            return;
+        }
+        if (b == frostAltBmp && frostAltShader != null) {
+            final Bitmap ob = frostBmp;
+            final BitmapShader os = shader;
+            frostBmp = b;
+            shader = frostAltShader;
+            frostAltBmp = ob;
+            frostAltShader = os;
+        } else {
+            frostAltBmp = frostBmp;
+            frostAltShader = shader;
+            frostBmp = b;
+            shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        }
+        frost.setShader(shader);
+    }
+
+    /**
+     * Copies {@code src} into the reusable live-bake work bitmap (main thread only) and marks it
+     * busy. Returns null when the fast path does not apply (non-ARGB_8888 / hardware / unpremultiplied
+     * source, released, allocation failure) so the caller falls back to an owned copy.
+     */
+    private Bitmap copyIntoLiveWork(Bitmap src) {
+        if (src.getConfig() != Bitmap.Config.ARGB_8888 || !src.isPremultiplied()) return null;
+        final int bw = src.getWidth(), bh = src.getHeight();
+        if (bw <= 0 || bh <= 0) return null;
+        synchronized (liveWorkLock) {
+            if (liveWorkReleased || liveWorkBusy) return null;
+            Bitmap wb = liveWorkBmp;
+            if (wb == null || wb.isRecycled() || wb.getWidth() != bw || wb.getHeight() != bh
+                    || wb.getConfig() != Bitmap.Config.ARGB_8888) {
+                if (wb != null && !wb.isRecycled()) wb.recycle();
+                liveWorkBmp = null;
+                try {
+                    wb = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                } catch (RuntimeException | OutOfMemoryError e) {
+                    liveWorkCanvas = null;
+                    return null;
+                }
+                liveWorkBmp = wb;
+                if (liveWorkCanvas == null) liveWorkCanvas = new Canvas(wb);
+                else liveWorkCanvas.setBitmap(wb);
+            }
+            wb.setHasAlpha(src.hasAlpha());
+            liveWorkDst.set(0, 0, bw, bh);
+            // SRC + explicit dst rect: exact 1:1 pixel copy regardless of bitmap densities.
+            liveWorkCanvas.drawBitmap(src, null, liveWorkDst, liveCopyPaint);
+            liveWorkBusy = true;
+            return wb;
+        }
+    }
+
+    /** Called once the bake no longer reads {@code work} (any thread). */
+    private void finishLiveWork(Bitmap work, boolean owned) {
+        if (work == null) return;
+        if (owned) {
+            if (!work.isRecycled()) work.recycle();
+            return;
+        }
+        synchronized (liveWorkLock) {
+            liveWorkBusy = false;
+            if (liveWorkReleased && work == liveWorkBmp) {
+                liveWorkBmp = null;
+                liveWorkCanvas = null;
+                if (!work.isRecycled()) work.recycle();
+            }
         }
     }
 
@@ -594,6 +745,19 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         refracted.setShader(null);
         recycleSafely(prev);
         if (prevOld != prev) recycleSafely(prevOld);
+        // Frost backdrops are non-owning (HomeActivity / overlays own them): just drop the alt slot.
+        frostAltBmp = null;
+        frostAltShader = null;
+        // Live-bake work buffer: recycle now if idle, else the bake thread recycles it on finish.
+        synchronized (liveWorkLock) {
+            liveWorkReleased = true;
+            if (!liveWorkBusy) {
+                final Bitmap wb = liveWorkBmp;
+                liveWorkBmp = null;
+                liveWorkCanvas = null;
+                if (wb != null && !wb.isRecycled()) wb.recycle();
+            }
+        }
     }
 
     private void recycleSafely(final Bitmap bmp) {

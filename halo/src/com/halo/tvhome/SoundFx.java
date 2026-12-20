@@ -16,7 +16,7 @@ import java.io.IOException;
  */
 final class SoundFx {
     static final String PREF = "nav_sounds";
-    private static final int SAMPLE_RATE = 44100;
+    static final int SAMPLE_RATE = 44100;
     private static final long FOCUS_THROTTLE_MS = 28;
 
     private final SharedPreferences prefs;
@@ -129,7 +129,7 @@ final class SoundFx {
         return synthTone(0.024, 150.0, 88.0, 0.10, 0.0020, 0.0065, 0.44);
     }
 
-    private static short[] synthTone(double sec, double fStart, double fEnd,
+    static short[] synthTone(double sec, double fStart, double fEnd,
             double harmonic2, double attackSec, double decayTau, double gain) {
         int n = (int) (SAMPLE_RATE * sec);
         short[] pcm = new short[n];
@@ -155,7 +155,7 @@ final class SoundFx {
         return (short) s;
     }
 
-    private static File ensure(File dir, String name, short[] pcm) throws IOException {
+    static File ensure(File dir, String name, short[] pcm) throws IOException {
         File f = new File(dir, name);
         if (f.isFile() && f.length() == 44L + pcm.length * 2L) return f;
         byte[] wav = encodeWav(pcm);

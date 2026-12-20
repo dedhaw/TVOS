@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -17,6 +18,7 @@ import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -46,6 +48,16 @@ final class VolumeHud {
     private static final String VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
     private static final String MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION";
     private static final String EXTRA_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE";
+    private static final String EXTRA_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE";
+    private static final String EXTRA_PREV_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE";
+    private static final String EXTRA_MUTED = "android.media.EXTRA_STREAM_VOLUME_MUTED";
+    /** A held key fires VOLUME_CHANGED many times a second: run show() at most once per ~2 frames. */
+    private static final long COALESCE_MS = 32L;
+    /** While visible, refresh the glass from the 10 Hz live feed at most this often. */
+    private static final long LIVE_GLASS_MS = 250L;
+    /** No refraction re-bake while level changes are still streaming in (held key). */
+    private static final long LIVE_QUIET_MS = 150L;
+    private static final long LIVE_INK_MS = 500L;
     private static final long HOLD_MS = 1700L;
     private static final long SHOW_MS = 280L;
     private static final long HIDE_MS = 280L;
@@ -60,8 +72,36 @@ final class VolumeHud {
     private final FrameLayout root;
     private final HudView view;
     private final Runnable hide = this::hide;
+    private final Runnable hideEnd = this::onHidden;
+    private final Runnable flush = this::flush;
+    private final OvershootInterpolator appearCurve = new OvershootInterpolator(1.3f);
+    private final DecelerateInterpolator hideCurve = new DecelerateInterpolator(1.6f);
+    private final VolumeTick tick;
     private boolean attached, visible, grabbing, registered, darkInk, liveInput;
     private Bitmap backdrop;
+
+    // Coalesced broadcast state (main thread only).
+    private boolean flushPosted, stockOff, muted, muteDirty = true;
+    private long lastShowAt = -COALESCE_MS, lastVolChangeAt;
+    private int pendingLevel = -1, lastLevel = -1, maxVol;
+
+    // Throttled live backdrop (main thread only).
+    private long lastLiveAt, lastInkAt;
+    private boolean liveDeferred;
+    /**
+     * HUD-owned copy of the live frame. HomeActivity double-buffers its live feed and overwrites the
+     * back buffer with a raw (unblurred) frame every tick; since the HUD skips ticks, it must not keep
+     * a reference to the feed's buffers, so it samples from its own stable copy instead.
+     */
+    private Bitmap liveCopy;
+    private int[] livePixels;
+
+    private final ContentObserver stockObserver = new ContentObserver(handler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            stockOff = readStockUiOff();
+        }
+    };
     /** The HUD Guard is running, for HomeActivity's live glass loop. Main thread only. */
     private static VolumeHud active;
 
@@ -70,9 +110,27 @@ final class VolumeHud {
         public void onReceive(Context c, Intent i) {
             int stream = i.getIntExtra(EXTRA_STREAM, -1);
             if (stream != AudioManager.STREAM_MUSIC) return;
-            if (!stockUiOff()) return;
-            if (power != null && !power.isInteractive()) return;
-            show();
+            if (MUTE_CHANGED.equals(i.getAction())) {
+                if (i.hasExtra(EXTRA_MUTED)) {
+                    muted = i.getBooleanExtra(EXTRA_MUTED, false);
+                    muteDirty = false;
+                } else {
+                    muteDirty = true;
+                }
+            } else {
+                // First change of a new burst: take direction from the broadcast's previous
+                // level, since lastLevel may be stale if earlier changes happened while hidden.
+                if (!visible && !grabbing && pendingLevel < 0) {
+                    int prev = i.getIntExtra(EXTRA_PREV_VALUE, -1);
+                    if (prev >= 0) lastLevel = prev;
+                }
+                pendingLevel = i.getIntExtra(EXTRA_VALUE, -1);
+                lastVolChangeAt = SystemClock.uptimeMillis();
+            }
+            if (flushPosted) return;
+            flushPosted = true;
+            long wait = lastShowAt + COALESCE_MS - SystemClock.uptimeMillis();
+            handler.postDelayed(flush, Math.max(0L, wait));
         }
     };
 
@@ -83,6 +141,7 @@ final class VolumeHud {
         this.wm = wm;
         this.audio = c.getSystemService(AudioManager.class);
         this.power = c.getSystemService(PowerManager.class);
+        this.tick = new VolumeTick(c);
         this.root = new FrameLayout(c);
         root.setClipChildren(false);
         this.view = new HudView(c);
@@ -94,6 +153,12 @@ final class VolumeHud {
 
     void start() {
         if (registered) return;
+        stockOff = readStockUiOff();
+        try {
+            context.getContentResolver().registerContentObserver(
+                    Settings.Global.getUriFor(STOCK_UI_SETTING), false, stockObserver);
+        } catch (RuntimeException ignored) {
+        }
         IntentFilter f = new IntentFilter(VOLUME_CHANGED);
         f.addAction(MUTE_CHANGED);
         context.registerReceiver(changes, f, null, handler);
@@ -110,24 +175,93 @@ final class VolumeHud {
         if (h != null) h.updateLiveBackdrop(live);
     }
 
+    /**
+     * Throttled: the refraction re-bake runs at most every {@link #LIVE_GLASS_MS} and never while a
+     * held key is still streaming level changes, so a hold cannot stack bakes on the main thread.
+     * The first tick after the hold ends always refreshes the glass.
+     */
     private void updateLiveBackdrop(Bitmap live) {
         if (!visible || liveInput || live == null || live.isRecycled()) return;
         if (!(view.getBackground() instanceof FrostDrawable)) return;
-        ((FrostDrawable) view.getBackground()).updateLiveSnapshot(live);
-        updateInk(live);
+        long now = SystemClock.uptimeMillis();
+        if (now - lastVolChangeAt < LIVE_QUIET_MS) {
+            liveDeferred = true;
+            return;
+        }
+        if (!liveDeferred && now - lastLiveAt < LIVE_GLASS_MS) return;
+        Bitmap snap = copyLive(live);
+        if (snap == null) return;
+        ((FrostDrawable) view.getBackground()).updateLiveSnapshot(snap);
+        lastLiveAt = now;
+        if (liveDeferred || now - lastInkAt >= LIVE_INK_MS) {
+            updateInk(snap);
+            lastInkAt = now;
+        }
+        liveDeferred = false;
         view.invalidate();
     }
 
+    /** Copies the live frame into the HUD-owned buffer (reused; reallocated only on size change). */
+    private Bitmap copyLive(Bitmap live) {
+        int w = live.getWidth(), h = live.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        if (liveCopy == null || liveCopy.isRecycled() || liveCopy.getWidth() != w || liveCopy.getHeight() != h) {
+            // Never recycle the old buffer here: the glass may still be drawing from it. GC frees it.
+            try {
+                liveCopy = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                livePixels = new int[w * h];
+            } catch (RuntimeException | OutOfMemoryError e) {
+                liveCopy = null;
+                livePixels = null;
+                return null;
+            }
+        }
+        try {
+            live.getPixels(livePixels, 0, w, 0, 0, w, h);
+            liveCopy.setPixels(livePixels, 0, w, 0, 0, w, h);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return liveCopy;
+    }
+
     /** True when SystemUI's own volume bar is switched off, i.e. Halo should draw one. */
-    private boolean stockUiOff() {
-        return Settings.Global.getInt(context.getContentResolver(), STOCK_UI_SETTING, 1) == 0;
+    private boolean readStockUiOff() {
+        try {
+            return Settings.Global.getInt(context.getContentResolver(), STOCK_UI_SETTING, 1) == 0;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Coalesced broadcast handler: at most one show() per {@link #COALESCE_MS}. */
+    private void flush() {
+        flushPosted = false;
+        lastShowAt = SystemClock.uptimeMillis();
+        show();
+    }
+
+    private int maxVolume() {
+        if (maxVol <= 0) maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        return Math.max(1, maxVol);
     }
 
     private void show() {
-        int max = Math.max(1, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-        int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
-        boolean muted = audio.isStreamMute(AudioManager.STREAM_MUSIC);
+        int level = pendingLevel;
+        pendingLevel = -1;
+        if (!stockOff) return;
+        boolean burstStart = !visible && !grabbing;
+        // Binder calls only at the start of a burst; mid-burst the broadcast extras carry the state.
+        if (burstStart && power != null && !power.isInteractive()) return;
+        int max = maxVolume();
+        int cur = (burstStart || level < 0) ? audio.getStreamVolume(AudioManager.STREAM_MUSIC) : level;
+        if (burstStart || muteDirty) {
+            muted = audio.isStreamMute(AudioManager.STREAM_MUSIC);
+            muteDirty = false;
+        }
         if (!attach()) return;
+        if (!muted && cur != lastLevel) tick.play(lastLevel < 0 || cur > lastLevel);
+        lastLevel = cur;
         view.setLevel(cur, max, muted, visible);
         boolean live = HomeActivity.liveInputBehindOverlay();
         if (visible) {
@@ -214,8 +348,8 @@ final class VolumeHud {
         view.setScaleY(0.86f);
         view.setTranslationY(-Ui.dp(16));
         view.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                .setDuration(SHOW_MS).setInterpolator(new OvershootInterpolator(1.3f))
-                .withEndAction(null).start();
+                .setDuration(SHOW_MS).setInterpolator(appearCurve)
+                .withLayer().withEndAction(null).start();
         handler.removeCallbacks(hide);
         handler.postDelayed(hide, HOLD_MS);
     }
@@ -225,17 +359,20 @@ final class VolumeHud {
         visible = false;
         view.animate().cancel();
         view.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).translationY(-Ui.dp(8))
-                .setDuration(HIDE_MS).setInterpolator(new DecelerateInterpolator(1.6f))
-                .withEndAction(() -> {
-                    if (visible) return;
-                    view.setVisibility(View.INVISIBLE);
-                    // Drop the glass between bursts: the next one re-samples what's underneath.
-                    Drawable bg = view.getBackground();
-                    view.setBackground(null);
-                    if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
-                    backdrop = null;
-                })
+                .setDuration(HIDE_MS).setInterpolator(hideCurve)
+                .withLayer().withEndAction(hideEnd)
                 .start();
+    }
+
+    private void onHidden() {
+        if (visible) return;
+        view.setVisibility(View.INVISIBLE);
+        // Drop the glass between bursts: the next one re-samples what's underneath.
+        Drawable bg = view.getBackground();
+        view.setBackground(null);
+        if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
+        backdrop = null;
+        liveDeferred = false;
     }
 
     private boolean attach() {
@@ -275,13 +412,23 @@ final class VolumeHud {
             } catch (IllegalArgumentException ignored) {
             }
             registered = false;
+            try {
+                context.getContentResolver().unregisterContentObserver(stockObserver);
+            } catch (RuntimeException ignored) {
+            }
         }
         handler.removeCallbacks(hide);
+        handler.removeCallbacks(flush);
+        flushPosted = false;
         view.stop();
+        tick.release();
         Drawable bg = view.getBackground();
         view.setBackground(null);
         if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
         backdrop = null;
+        if (liveCopy != null && !liveCopy.isRecycled()) liveCopy.recycle();
+        liveCopy = null;
+        livePixels = null;
         if (attached && wm != null) {
             try {
                 wm.removeViewImmediate(root);
@@ -314,11 +461,19 @@ final class VolumeHud {
         private float target;
         private boolean muted;
         private int ink = LIGHT;
-        private ValueAnimator anim;
+        /** One reusable level animator: a held key must not allocate an animator per step. */
+        private final ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
 
         HudView(Context c) {
             super(c);
-            setLayerType(LAYER_TYPE_HARDWARE, null);
+            // No permanent hardware layer: the glass under the content changes on every live tick,
+            // so the layer would be re-rendered constantly. appear/hide use animate().withLayer().
+            anim.setDuration(170L);
+            anim.setInterpolator(new DecelerateInterpolator(1.8f));
+            anim.addUpdateListener(a -> {
+                shown = (float) a.getAnimatedValue();
+                invalidate();
+            });
             trackRim.setStyle(Paint.Style.STROKE);
             trackRim.setStrokeWidth(Math.max(1, Ui.dp(0.75f)));
             wave.setStyle(Paint.Style.STROKE);
@@ -373,24 +528,18 @@ final class VolumeHud {
             if (v >= 100) digits[digitCount++] = '1';
             if (v >= 10) digits[digitCount++] = (char) ('0' + (v / 10) % 10);
             digits[digitCount++] = (char) ('0' + v % 10);
-            if (anim != null) anim.cancel();
+            anim.cancel();
             if (!animate) {
                 shown = target;
                 invalidate();
                 return;
             }
-            anim = ValueAnimator.ofFloat(shown, target);
-            anim.setDuration(170L);
-            anim.setInterpolator(new DecelerateInterpolator(1.8f));
-            anim.addUpdateListener(a -> {
-                shown = (float) a.getAnimatedValue();
-                invalidate();
-            });
+            anim.setFloatValues(shown, target);
             anim.start();
         }
 
         void stop() {
-            if (anim != null) anim.cancel();
+            anim.cancel();
             animate().cancel();
         }
 
