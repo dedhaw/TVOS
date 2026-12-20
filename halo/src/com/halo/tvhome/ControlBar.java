@@ -117,7 +117,7 @@ final class ControlBar extends LinearLayout {
             time.getLocationOnScreen(loc);
             // The icons expand to the right of the time, pushing its layout position left,
             // so measure against where it will land, not where it sits right now.
-            float growth = iconsWidth() - icons.getLayoutParams().width;
+            float growth = Math.max(0, iconsWidth() - icons.getLayoutParams().width);
             shift = screenX - (loc[0] - time.getTranslationX() - growth);
         }
         time.animate().cancel();
@@ -174,18 +174,40 @@ final class ControlBar extends LinearLayout {
         buttons[AUDIO].setVisibility(playing ? VISIBLE : GONE);
         buttons[HEADPHONES].setVisibility(headphones ? VISIBLE : GONE);
         if (expanded || controlCenterVisible) {
+            // Drop any in-flight width animation: it targets the old button count and would
+            // overwrite this width on its next frame (leaving the bar never at rest).
+            if (anim != null) anim.cancel();
             ViewGroup.LayoutParams lp = icons.getLayoutParams();
             lp.width = iconsWidth();
             icons.setLayoutParams(lp);
         }
     }
 
+    /**
+     * True when nothing is animating and the icons container sits at its resting width (0, or
+     * fully open when Control Center is pinned): the capsule is a stable, fully opaque pill.
+     */
+    boolean isAtRest() {
+        if (expanded) return false;
+        if (anim != null && anim.isRunning()) return false;
+        int rest = controlCenterVisible ? iconsWidth() : 0;
+        return icons.getLayoutParams().width == rest && icons.getWidth() == rest;
+    }
+
+    /** A freshly set background must match the dissolve state, not carry a stale alpha. */
+    @Override
+    public void setBackground(android.graphics.drawable.Drawable d) {
+        super.setBackground(d);
+        if (d != null) d.setAlpha(expanded ? 0 : 255);
+    }
+
     void setTime(CharSequence t) {
         time.setText(t);
     }
 
-    /** Hides the time text (avatar stays) — used in Clock home screen mode where the big clock replaces it. */
+    /** Clock home screen: the big clock already shows the time, so the pill drops it (same glass, same buttons). */
     void setTimeHidden(boolean hidden) {
+        if ((time.getVisibility() == View.GONE) == hidden) return;
         time.setVisibility(hidden ? View.GONE : View.VISIBLE);
         // Without the time the capsule is just buttons: keep its ends symmetric.
         setPadding(hidden ? Ui.dp(3) : Ui.dp(12), Ui.dp(3), Ui.dp(3), Ui.dp(3));
