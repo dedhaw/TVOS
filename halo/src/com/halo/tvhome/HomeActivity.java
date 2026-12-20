@@ -874,8 +874,17 @@ public class HomeActivity extends Activity
             if (inBar) {
                 refreshCapsule();
             }
+            boolean wasExpanded = barExpanded;
             barExpanded = inBar;
             controlBar.setExpanded(inBar);
+            if (wasExpanded && !inBar) {
+                // With the Control Center pinned the bar's width does not change on collapse, so the
+                // layout listener never fires; bring the lens back once the collapse has settled.
+                ui.postDelayed(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    if (isBarAtRest() && lastBarW == 0) rebuildGlass();
+                }, 320);
+            }
             if (newV instanceof AppTile) onTileFocused((AppTile) newV);
             else if (newV != null && (isInside(newV, nowPlaying) || isInside(newV, controlBar) || isInside(newV, topLeftRow))) setRow(0);
             updateGlassFocusLight(newV);
@@ -937,9 +946,7 @@ public class HomeActivity extends Activity
     }
 
     private boolean isBarAtRest() {
-        if (barExpanded || dropdown.isOpen()) return false;
-        View icons = (View) controlBar.buttons[ControlBar.CONTROLS].getParent();
-        return icons != null && icons.getLayoutParams().width == 0 && icons.getWidth() == 0;
+        return !barExpanded && !dropdown.isOpen() && controlBar.isAtRest();
     }
 
     /**
@@ -1356,6 +1363,15 @@ public class HomeActivity extends Activity
         controlBar.setControlCenterVisible(clock);
         if (clock == clockModeApplied) return;
         clockModeApplied = clock;
+        if (inputsActive) {
+            // Hidden behind the HDMI inputs: just settle the clock's state; restoring shows it.
+            int[] loc = new int[2];
+            controlBar.getLocationOnScreen(loc);
+            float cx = loc[0] + controlBar.getWidth() / 2f, cy = loc[1] + controlBar.getHeight() / 2f;
+            if (clock) clockScreen.show(cx, cy);
+            else clockScreen.hide(cx, cy, null);
+            return;
+        }
         if (clock) {
             // The grid, dock and everything else stay exactly as they are; only the clock moves.
             clockScreen.setVisibility(View.VISIBLE);
@@ -1381,7 +1397,7 @@ public class HomeActivity extends Activity
      * a still wallpaper with no now-playing artwork over it, the sharp wallpaper for depth.
      */
     private void syncClockBackdrop() {
-        if (clockScreen == null || !isClockMode()) return;
+        if (clockScreen == null || !isClockMode() || inputsActive) return;
         boolean still = activeVideo == null && artKey == null
                 && wallpaper != null && !wallpaper.isRecycled();
         Bitmap frost = wallpaperDock != null && !wallpaperDock.isRecycled() ? wallpaperDock : null;
@@ -2180,6 +2196,16 @@ public class HomeActivity extends Activity
         controlBar.setVisibility(View.VISIBLE);
         controlBar.setAlpha(1f);
         controlBar.setTranslationY(0f);
+        if (clockScreen != null) {
+            clockScreen.animate().cancel();
+            clockScreen.setAlpha(1f);
+            if (isClockMode()) {
+                clockScreen.setVisibility(View.VISIBLE);
+                syncClockBackdrop();
+            } else {
+                clockScreen.setVisibility(View.GONE);
+            }
+        }
         setMainFocus(true);
     }
 
@@ -2204,6 +2230,16 @@ public class HomeActivity extends Activity
                 controlBar.animate().cancel();
                 controlBar.animate().alpha(0f).translationY(-Ui.dp(18))
                         .setDuration(240).setInterpolator(AppTile.EASE).start();
+                if (clockScreen != null && clockScreen.getVisibility() == View.VISIBLE) {
+                    clockScreen.animate().cancel();
+                    clockScreen.animate().alpha(0f).setDuration(240).setInterpolator(AppTile.EASE)
+                            .withEndAction(() -> {
+                                if (inputsActive) {
+                                    clockScreen.setVisibility(View.GONE);
+                                    clockScreen.cancelBackdrop();
+                                }
+                            }).start();
+                }
                 if (!inputsLive) {
                     bgFrost.animate().cancel();
                     bgFrost.animate().alpha(0.45f).setDuration(320).setInterpolator(AppTile.EASE).start();
@@ -2257,6 +2293,17 @@ public class HomeActivity extends Activity
             topLeftRow.animate().cancel();
             controlBar.animate().cancel();
 
+            if (clockScreen != null) {
+                clockScreen.animate().cancel();
+                if (isClockMode()) {
+                    clockScreen.setVisibility(View.VISIBLE);
+                    clockScreen.animate().alpha(1f).setDuration(360).setInterpolator(Spring.PANEL).start();
+                    syncClockBackdrop();
+                } else {
+                    clockScreen.setVisibility(View.GONE);
+                    clockScreen.setAlpha(1f);
+                }
+            }
             content.setVisibility(View.VISIBLE);
             content.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(contentRestY())
                     .setDuration(360).setInterpolator(Spring.PANEL).start();

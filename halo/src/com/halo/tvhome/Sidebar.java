@@ -30,9 +30,8 @@ final class Sidebar extends FrameLayout {
     private static final int ROW_H = 35, ROW_GAP = 4, INSET = 6, ROW_PAD = 7;
     /** Highlight corners stay concentric with the panel: panel radius minus the inset. */
     private static final float HIGHLIGHT_RADIUS = RADIUS - INSET - 3;
-    private static final ColorStateList LABEL = states(0xFF000000, 0xD93A3A3C);
-    private static final ColorStateList ICON = states(0xFF000000, 0xE63A3A3C);
-    private static final ColorStateList BUBBLE = states(0x1A000000, 0x40FFFFFF);
+    private static final ColorStateList BUBBLE_DARK_INK = states(0x1A000000, 0x14141418);
+    private static final ColorStateList BUBBLE_LIGHT_INK = states(0x1A000000, 0x26FFFFFF);
 
     interface Host {
         void onSidebarClosed();
@@ -53,6 +52,8 @@ final class Sidebar extends FrameLayout {
     private Bitmap behind;
     private ValueAnimator panelAnim;
     private boolean open;
+    /** Dark ink on a very light backdrop, same rule as Dropdown/MenuOverlay. */
+    private boolean darkText;
 
     Sidebar(Context c, Host host) {
         super(c);
@@ -136,7 +137,7 @@ final class Sidebar extends FrameLayout {
         row(R.drawable.ic_photo, "Art Mode", () -> { close(); Actions.start(c, new android.content.Intent(c, ArtModeActivity.class)); });
 
         TextView sec = text(11, 640);
-        sec.setTextColor(0x80303033);
+        sec.setTextColor(darkText ? 0x99141418 : 0x99FFFFFF);
         sec.setText("Settings & Preferences");
         sec.setPadding(Ui.dp(ROW_PAD), Ui.dp(14), 0, Ui.dp(6));
         list.addView(sec);
@@ -173,13 +174,13 @@ final class Sidebar extends FrameLayout {
         firstRow.requestFocus();
     }
 
-    /** Light vibrant material over a live blur of what is behind the panel. */
+    /** Popover Liquid Glass (same recipe as Control Center) over a live blur of what is behind the panel. */
     private Drawable frost(Bitmap behind) {
         int cl = GlassConfig.clarity();
         Bitmap snap = GlassConfig.lighterMode() ? null : behind;
-        GlassOptics sidebarOptics = GlassOptics.sidebar(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
+        GlassOptics sidebarOptics = GlassOptics.popover(cl, GlassConfig.dispersion(), GlassConfig.rimMirror());
         FrostDrawable fd = new FrostDrawable(panel, snap, Ui.dp(RADIUS),
-                GlassConfig.sidebarWashTop(cl), GlassConfig.sidebarWashBottom(cl),
+                GlassConfig.panelWashTop(cl), GlassConfig.panelWashBottom(cl),
                 GlassConfig.rimTopLeft(cl), GlassConfig.rimMid(cl), GlassConfig.rimBottomRight(cl), sidebarOptics);
         if (snap != null) fd.bakeRefractionAsync(snap, sidebarOptics);
         return fd;
@@ -236,6 +237,11 @@ final class Sidebar extends FrameLayout {
             if (isAttachedToWindow()) post(() -> { if (!prev.isRecycled()) prev.recycle(); });
             else prev.recycle();
         }
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        darkText = !GlassConfig.lighterMode() && snapshot != null && !snapshot.isRecycled()
+                && Glass.isLightBackdrop(Glass.regionLuma(snapshot, Ui.dp(MARGIN), Ui.dp(MARGIN),
+                        Ui.dp(WIDTH), Math.max(1, sh - Ui.dp(MARGIN * 2)), sw, sh), false);
         panel.setBackground(frost(snapshot));
     }
 
@@ -310,12 +316,12 @@ final class Sidebar extends FrameLayout {
         FrameLayout bubble = new FrameLayout(c);
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
-        g.setColor(BUBBLE);
+        g.setColor(darkText ? BUBBLE_DARK_INK : BUBBLE_LIGHT_INK);
         bubble.setBackground(g);
         bubble.setDuplicateParentStateEnabled(true);
         ImageView iv = new ImageView(c);
         iv.setImageResource(icon);
-        iv.setImageTintList(ICON);
+        iv.setImageTintList(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
         iv.setDuplicateParentStateEnabled(true);
         bubble.addView(iv, new LayoutParams(Ui.dp(12), Ui.dp(12), Gravity.CENTER));
         r.addView(bubble, new LinearLayout.LayoutParams(Ui.dp(24), Ui.dp(24)));
@@ -339,7 +345,7 @@ final class Sidebar extends FrameLayout {
 
     private void finish(LinearLayout r, String label, Runnable click) {
         TextView t = text(12.5f, 640);
-        t.setTextColor(LABEL);
+        t.setTextColor(darkText ? Glass.FG_LIGHT_BG : Glass.FG);
         t.setDuplicateParentStateEnabled(true);
         t.setText(label);
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1f);
