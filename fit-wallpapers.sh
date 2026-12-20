@@ -2,16 +2,22 @@
 # Re-fit every wallpaper on the TV so it fills the screen, on any TV size.
 #
 # Videos are letterbox-cropped (baked-in black bars are removed) and cover-scaled to the
-# target resolution; stills are cover-scaled to the same. Run this after connecting to a
-# new TV, or whenever the TV's resolution changes.
+# target resolution; stills are cover-scaled to the same and get a clock depth mask
+# ("<still>.depth", see wallpaper-lib.sh) so the Clock home screen can tuck the time behind
+# the subject. Run this after connecting to a new TV, whenever the TV's resolution changes,
+# or after installing wallpapers some other way.
 #
-# Usage: ./fit-wallpapers.sh [--size WIDTHxHEIGHT] [--dry-run]
+# Usage: ./fit-wallpapers.sh [--size WIDTHxHEIGHT] [--dry-run] [--no-depth]
 #   --size WIDTHxHEIGHT   target resolution (default: the TV's current size via adb)
 #   --dry-run             report what would be done without pushing anything
+#   --no-depth            do not build or push clock depth masks
+#   --stills              only stills (skip pulling every video)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+# shellcheck source=wallpaper-lib.sh
+source "$ROOT/wallpaper-lib.sh"
 
 ADB=(adb)
 if [ -n "${ADB_SERIAL:-}" ]; then
@@ -22,10 +28,14 @@ fi
 
 SIZE=""
 DRY_RUN=0
+DEPTH=1
+STILLS_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --size) SIZE="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --no-depth) DEPTH=0; shift ;;
+        --stills) STILLS_ONLY=1; shift ;;
         -h|--help)
             grep '^#' "$0" | sed 's/^# \{0,1\}//'
             exit 0
@@ -61,6 +71,10 @@ list_files() {
 }
 
 # ---- stills ------------------------------------------------------------------
+# The listing is saved first: streaming it from a live `adb shell` while the loop runs more adb
+# commands cut it short.
+"${ADB[@]}" shell -n "cd '$DIR' && find . -maxdepth 2 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) ! -path './art/*'" </dev/null \
+    | tr -d '\r' | sed 's|^\./||' > "$TMP_DIR/stills.txt"
 # The art subfolder is intentionally skipped: artworks are kept at high resolution
 # (art mode decodes them at up to 1920px) and are never downsampled to fit.
 while IFS= read -r rel <&3; do
@@ -68,13 +82,14 @@ while IFS= read -r rel <&3; do
     name="$(basename "$rel")"
     echo "still: $rel"
     if [ "$DRY_RUN" -eq 1 ]; then
-        echo "  (dry-run) would cover-resize to ${TARGET_W}x${TARGET_H}"
+        echo "  (dry-run) would cover-resize to ${TARGET_W}x${TARGET_H} and build its depth mask"
         continue
     fi
     "${ADB[@]}" pull "$DIR/$rel" "$TMP_DIR/src" </dev/null >/dev/null
     read -r src_w src_h < <(sips -g pixelWidth -g pixelHeight "$TMP_DIR/src" </dev/null | awk '/pixelWidth/{w=$2} /pixelHeight/{h=$2} END{print w+0, h+0}')
     if [ "$src_w" -eq "$TARGET_W" ] && [ "$src_h" -eq "$TARGET_H" ] && [[ "$rel" == *.jpg ]]; then
-        echo "  already ${TARGET_W}x${TARGET_H}, skipping"
+        echo "  already ${TARGET_W}x${TARGET_H}"
+        [ "$DEPTH" -eq 1 ] && wp_push_depth "$TMP_DIR/src" "$DIR/$rel"
         continue
     fi
     sips -s format jpeg -s formatOptions 88 --resampleWidth "$TARGET_W" "$TMP_DIR/src" --out "$TMP_DIR/out.jpg" </dev/null >/dev/null
@@ -83,9 +98,16 @@ while IFS= read -r rel <&3; do
         sips -c "$TARGET_H" "$TARGET_W" "$TMP_DIR/out.jpg" </dev/null >/dev/null
     fi
     "${ADB[@]}" push "$TMP_DIR/out.jpg" "$DIR/${rel%.*}.jpg" </dev/null >/dev/null && echo "  pushed ${rel%.*}.jpg"
-done 3< <("${ADB[@]}" shell -n "cd '$DIR' && find . -maxdepth 2 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) ! -path './art/*'" | tr -d '\r' | sed 's|^\./||')
+    [ "$DEPTH" -eq 1 ] && wp_push_depth "$TMP_DIR/out.jpg" "$DIR/${rel%.*}.jpg"
+done 3< "$TMP_DIR/stills.txt"
 
 # ---- videos ------------------------------------------------------------------
+if [ "$STILLS_ONLY" -eq 1 ]; then
+    echo "done (stills only)"
+    exit 0
+fi
+"${ADB[@]}" shell -n "cd '$DIR' && find . -maxdepth 2 -type f \( -iname '*.mp4' -o -iname '*.mov' \) ! -path './art/*'" </dev/null \
+    | tr -d '\r' | sed 's|^\./||' > "$TMP_DIR/videos.txt"
 while IFS= read -r rel <&3; do
     [ -z "$rel" ] && continue
     name="$(basename "$rel")"
@@ -140,6 +162,6 @@ PY
     ffmpeg -nostdin -y -v error -i "$TMP_DIR/src.mp4" -an -c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p \
         -vf "$FILTER" -movflags +faststart "$TMP_DIR/out.mp4" </dev/null
     "${ADB[@]}" push "$TMP_DIR/out.mp4" "$DIR/$rel" </dev/null >/dev/null && echo "  pushed $rel"
-done 3< <("${ADB[@]}" shell -n "cd '$DIR' && find . -maxdepth 2 -type f \( -iname '*.mp4' -o -iname '*.mov' \) ! -path './art/*'" | tr -d '\r' | sed 's|^\./||')
+done 3< "$TMP_DIR/videos.txt"
 
 echo "done"

@@ -1,7 +1,12 @@
 #!/bin/bash
 # Usage: ./set-wallpaper.sh [--subfolder FOLDER] <image> [more images...]
-# Converts each image to a 1920px JPEG, copies it to the TV and makes the first one the background.
+# Converts each image to a 1920px JPEG, copies it to the TV with its clock depth mask
+# (see wallpaper-lib.sh) and makes the first one the background.
+# For URLs, videos or other TV sizes use ./add-wallpaper.sh.
 set -e
+# shellcheck source=wallpaper-lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wallpaper-lib.sh"
+wp_adb_init
 BASE_DIR=/sdcard/Android/data/com.halo.tvhome/files/wallpapers
 SUBFOLDER=""
 ARGS=()
@@ -25,7 +30,8 @@ for src in "${ARGS[@]}"; do
     sips -s format jpeg -s formatOptions 85 --resampleWidth 1920 "$src" --out "$TMP/$name" >/dev/null
     h=$(sips -g pixelHeight "$TMP/$name" | awk '/pixelHeight/{print $2}')
     [ "$h" -gt 1080 ] && sips -c 1080 1920 "$TMP/$name" >/dev/null  # centre-crop square art to 16:9
-    adb push "$TMP/$name" "$DIR/$name" >/dev/null && echo "copied $name"
+    adb push "$TMP/$name" "$DIR/$name" </dev/null >/dev/null && echo "copied $name"
+    wp_push_depth "$TMP/$name" "$DIR/$name"
     [ -z "$first" ] && first="$name"
 done
 rm -rf "$TMP"

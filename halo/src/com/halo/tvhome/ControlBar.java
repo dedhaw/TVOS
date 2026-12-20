@@ -30,6 +30,7 @@ final class ControlBar extends LinearLayout {
 
     private boolean expanded;
     private boolean darkText;
+    private boolean controlCenterVisible;
     private ValueAnimator anim;
     final View[] buttons = new View[4];
 
@@ -138,10 +139,12 @@ final class ControlBar extends LinearLayout {
             if (b != null) b.setAlpha(Math.max(0, Math.min(255, Math.round(255f * v))));
         });
         dissolve.start();
-        icons.setDescendantFocusability(e ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
+        // Clock mode pins Control Center open beside the avatar; only the capsule dissolves.
+        final boolean open = e || controlCenterVisible;
+        icons.setDescendantFocusability(open ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
         if (anim != null) anim.cancel();
         final ViewGroup.LayoutParams lp = icons.getLayoutParams();
-        anim = ValueAnimator.ofInt(lp.width, e ? iconsWidth() : 0);
+        anim = ValueAnimator.ofInt(lp.width, open ? iconsWidth() : 0);
         anim.setDuration(e ? 280 : 200);
         anim.setInterpolator(e ? Spring.LIQUID_OPEN : Spring.LIQUID_CLOSE);
         anim.addUpdateListener(a -> {
@@ -150,7 +153,7 @@ final class ControlBar extends LinearLayout {
         });
         anim.start();
         icons.animate().cancel();
-        icons.animate().alpha(e ? 1f : 0f).setStartDelay(e ? 80 : 0).setDuration(e ? 220 : 120)
+        icons.animate().alpha(open ? 1f : 0f).setStartDelay(e ? 80 : 0).setDuration(e ? 220 : 120)
                 .setInterpolator(e ? Spring.LIQUID_OPEN : Spring.LIQUID_CLOSE)
                 .setUpdateListener(a -> icons.setAlpha(Math.max(0f, Math.min(1f, icons.getAlpha()))))
                 .start();
@@ -170,7 +173,7 @@ final class ControlBar extends LinearLayout {
         if (!changed) return;
         buttons[AUDIO].setVisibility(playing ? VISIBLE : GONE);
         buttons[HEADPHONES].setVisibility(headphones ? VISIBLE : GONE);
-        if (expanded) {
+        if (expanded || controlCenterVisible) {
             ViewGroup.LayoutParams lp = icons.getLayoutParams();
             lp.width = iconsWidth();
             icons.setLayoutParams(lp);
@@ -179,6 +182,27 @@ final class ControlBar extends LinearLayout {
 
     void setTime(CharSequence t) {
         time.setText(t);
+    }
+
+    /** Hides the time text (avatar stays) — used in Clock home screen mode where the big clock replaces it. */
+    void setTimeHidden(boolean hidden) {
+        time.setVisibility(hidden ? View.GONE : View.VISIBLE);
+        // Without the time the capsule is just buttons: keep its ends symmetric.
+        setPadding(hidden ? Ui.dp(3) : Ui.dp(12), Ui.dp(3), Ui.dp(3), Ui.dp(3));
+    }
+
+    /** Shows the control center buttons next to the avatar (used in Clock home screen mode). */
+    void setControlCenterVisible(boolean visible) {
+        if (visible == controlCenterVisible) return;
+        controlCenterVisible = visible;
+        if (expanded) return; // already open; setExpanded(false) will honour the pin
+        if (anim != null) anim.cancel();
+        icons.animate().cancel();
+        ViewGroup.LayoutParams lp = icons.getLayoutParams();
+        lp.width = visible ? iconsWidth() : 0;
+        icons.setLayoutParams(lp);
+        icons.setAlpha(visible ? 1f : 0f);
+        icons.setDescendantFocusability(visible ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
     }
 
     void setInitial(String s) {

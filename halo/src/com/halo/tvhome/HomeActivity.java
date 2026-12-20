@@ -102,6 +102,8 @@ public class HomeActivity extends Activity
     private GridPanel grid;
     private NowPlayingCard nowPlaying;
     private ControlBar controlBar;
+    private ClockScreen clockScreen;
+    private int homeScreenMode;
     private LinearLayout topLeftRow, weather;
     private ImageView weatherIcon;
     private TextView weatherTemp;
@@ -181,9 +183,11 @@ public class HomeActivity extends Activity
         Ui.init(this);
         prefs = getSharedPreferences("halo", MODE_PRIVATE);
         GlassConfig.init(prefs);
+        homeScreenMode = prefs.getInt("home_screen_mode", 0);
         fx = new SoundFx(this, prefs);
         repo = new AppRepo(this, prefs, Ui.dp(GridPanel.TILE_W * GridPanel.FOCUS_SCALE), Ui.dp(GridPanel.TILE_H * GridPanel.FOCUS_SCALE));
         buildViews();
+        applyHomeScreenMode();
         if (!bootSplashShown) {
             bootSplashShown = true;
             splash.show(Splash.BOOT_HOLD_MS);
@@ -280,6 +284,7 @@ public class HomeActivity extends Activity
             for (Bitmap b : pair) if (b != null) artBmps.add(b);
         }
         artCache.clear();
+        if (clockScreen != null) clockScreen.cancelBackdrop();
         wallpaper = null;
         wallpaperSoft = null;
         wallpaperDock = null;
@@ -348,6 +353,7 @@ public class HomeActivity extends Activity
         Filter.wake(this);
         updateClock();
         controlBar.setInitial(profileName().substring(0, 1).toUpperCase());
+        applyHomeScreenMode();
         if (inputsActive && (inputs == null || !inputs.isActive())) {
             restoreHomeFromInputsImmediate();
         }
@@ -636,6 +642,13 @@ public class HomeActivity extends Activity
         bgFrost.setAlpha(0f);
 
 
+        // Clock mode: above the wallpaper, below the grid and dock.
+        clockScreen = new ClockScreen(this);
+        root.addView(clockScreen, match());
+        clockScreen.setVisibility(View.GONE);
+        clockScreen.setDate(dateText());
+        clockScreen.setTime(bigClockText());
+
         content = new FrameLayout(this);
         content.setClipChildren(false);
         content.setClipToPadding(false);
@@ -786,6 +799,10 @@ public class HomeActivity extends Activity
             }
             @Override public void onClockFormatChanged() {
                 updateClock();
+            }
+            @Override public void onHomeScreenModeChanged() {
+                homeScreenMode = prefs.getInt("home_screen_mode", 0);
+                applyHomeScreenMode();
             }
             @Override public void onWeatherSettingsChanged(boolean refetch) {
                 applyWeatherSettings(refetch);
@@ -1159,6 +1176,7 @@ public class HomeActivity extends Activity
                 }
                 final Bitmap prevDock = wallpaperDock;
                 wallpaperDock = dock;
+                if (clockScreen != null && isClockMode()) clockScreen.setFrost(dock);
                 int[] p = new int[2];
                 screenPos(grid.dock, p);
                 boolean dockOk = dockW > 0 && grid.dock.getWidth() == dockW && grid.dock.getHeight() == dockH
@@ -1304,8 +1322,71 @@ public class HomeActivity extends Activity
         return String.valueOf(DateFormat.format(DateFormat.is24HourFormat(this) ? "H:mm" : "h:mm a", new Date()));
     }
 
+    /** The big clock: just the time, no AM/PM. */
+    private String bigClockText() {
+        int fmt = GlassConfig.clockFormat();
+        boolean h24 = fmt == 2 || (fmt == 0 && DateFormat.is24HourFormat(this));
+        return String.valueOf(DateFormat.format(h24 ? "H:mm" : "h:mm", new Date()));
+    }
+
     private void updateClock() {
         controlBar.setTime(clockText());
+        if (clockScreen != null) {
+            clockScreen.setTime(bigClockText());
+            clockScreen.setDate(dateText());
+        }
+    }
+
+    private String dateText() {
+        return String.valueOf(DateFormat.format("EEEE · MMM d", new Date())).toUpperCase();
+    }
+
+    private boolean isClockMode() {
+        return homeScreenMode == 1;
+    }
+
+    private boolean clockModeApplied;
+
+    private void applyHomeScreenMode() {
+        if (clockScreen == null || content == null) return;
+        boolean clock = isClockMode();
+        clockScreen.setDate(dateText());
+        clockScreen.setTime(bigClockText());
+        controlBar.setTimeHidden(clock);
+        controlBar.setControlCenterVisible(clock);
+        if (clock == clockModeApplied) return;
+        clockModeApplied = clock;
+        if (clock) {
+            // The grid, dock and everything else stay exactly as they are; only the clock moves.
+            clockScreen.setVisibility(View.VISIBLE);
+            syncClockBackdrop();
+            clockScreen.post(() -> {
+                int[] loc = new int[2];
+                controlBar.getLocationOnScreen(loc);
+                clockScreen.show(loc[0] + controlBar.getWidth() / 2f, loc[1] + controlBar.getHeight() / 2f);
+            });
+        } else {
+            int[] loc = new int[2];
+            controlBar.getLocationOnScreen(loc);
+            clockScreen.hide(loc[0] + controlBar.getWidth() / 2f, loc[1] + controlBar.getHeight() / 2f, () -> {
+                if (isClockMode()) return;
+                clockScreen.setVisibility(View.GONE);
+                clockScreen.cancelBackdrop();
+            });
+        }
+    }
+
+    /**
+     * Feeds the clock the current backdrop: the frosted dock bitmap for its glass digits and, for
+     * a still wallpaper with no now-playing artwork over it, the sharp wallpaper for depth.
+     */
+    private void syncClockBackdrop() {
+        if (clockScreen == null || !isClockMode()) return;
+        boolean still = activeVideo == null && artKey == null
+                && wallpaper != null && !wallpaper.isRecycled();
+        Bitmap frost = wallpaperDock != null && !wallpaperDock.isRecycled() ? wallpaperDock : null;
+        File depth = still ? Scenery.depthFile(this, prefs.getString("wallpaper", null)) : null;
+        clockScreen.setBackdrop(still ? wallpaper : null, frost, depth);
     }
 
     private String profileName() {
@@ -1319,6 +1400,12 @@ public class HomeActivity extends Activity
 
     /** Lets set-wallpaper.sh pick the background: am start ... --es wallpaper "Photo: x.jpg". */
     private boolean takeWallpaperExtra(Intent i) {
+        // ... --ei home_screen_mode 0|1 switches Grid / Clock from the Mac (tests, scripts).
+        if (i != null && i.hasExtra("home_screen_mode")) {
+            homeScreenMode = i.getIntExtra("home_screen_mode", 0) == 1 ? 1 : 0;
+            prefs.edit().putInt("home_screen_mode", homeScreenMode).apply();
+            applyHomeScreenMode();
+        }
         String w = i != null ? i.getStringExtra("wallpaper") : null;
         if (w == null) return false;
         prefs.edit().putString("wallpaper", w).apply();
@@ -1461,6 +1548,7 @@ public class HomeActivity extends Activity
             }
             oldDockToRecycle = wallpaperDock;
             wallpaperDock = set[2];
+            syncClockBackdrop();
             boolean glassInit = weather != null && weather.getBackground() instanceof FrostDrawable
                     && controlBar != null && controlBar.getBackground() instanceof FrostDrawable;
             if (!glassInit) {
@@ -2214,6 +2302,7 @@ public class HomeActivity extends Activity
         if (key == null ? artKey == null : key.equals(artKey)) return;
         artKey = key;
         syncVideo();
+        syncClockBackdrop();
         if (art == null) {
             if (bgFade != null) {
                 bgFade.animate().cancel();
