@@ -466,17 +466,36 @@ public class HomeActivity extends Activity
         }
     }
 
+    private void settleArtBackdrop() {
+        settleArtBackdrop(inputsActive && inputsLive);
+    }
+
+    /**
+     * Cancels backdrop animations and snaps bgArt/bgSharp to the canonical state implied by
+     * artKey, so the layers never depend on animation end callbacks having run.
+     */
+    private void settleArtBackdrop(boolean covered) {
+        if (bgArt == null || bgSharp == null) return;
+        bgArt.animate().cancel();
+        bgSharp.animate().cancel();
+        boolean hasArt = artKey != null && bgArt.getDrawable() != null;
+        if (artKey == null && bgArt.getDrawable() != null) bgArt.setImageDrawable(null);
+        if (wallpaper != null) {
+            android.graphics.drawable.Drawable d = bgSharp.getDrawable();
+            if (!(d instanceof android.graphics.drawable.BitmapDrawable)
+                    || ((android.graphics.drawable.BitmapDrawable) d).getBitmap() != wallpaper) {
+                bgSharp.setImageBitmap(wallpaper);
+            }
+        }
+        bgSharp.setVisibility(hasArt ? View.INVISIBLE : View.VISIBLE);
+        bgArt.setVisibility(View.VISIBLE);
+        bgArt.setAlpha(hasArt && !covered ? 1f : 0f);
+        bgSharp.setAlpha(covered ? 0f : 1f);
+    }
+
     private void ensureBackdropVisible() {
         if (inputsActive && inputsLive) return;
-        if (bgSharp != null) bgSharp.animate().cancel();
-        if (bgArt != null) bgArt.animate().cancel();
-        if (artKey != null && bgArt != null && bgArt.getDrawable() != null) {
-            bgArt.setVisibility(View.VISIBLE);
-            bgArt.setAlpha(1f);
-        } else if (bgSharp != null) {
-            bgSharp.setVisibility(View.VISIBLE);
-            bgSharp.setAlpha(1f);
-        }
+        settleArtBackdrop();
         if (bgFrost != null && !inputsActive) {
             bgFrost.animate().cancel();
             bgFrost.setAlpha(currentRow > 0 ? 1f : 0f);
@@ -2160,7 +2179,7 @@ public class HomeActivity extends Activity
         inputsActive = false;
         inputsFullscreen = false;
         inputsLive = false;
-        bgSharp.animate().cancel();
+        settleArtBackdrop(false);
         if (bgFade != null) {
             bgFade.animate().cancel();
             bgFade.setVisibility(View.GONE);
@@ -2169,19 +2188,10 @@ public class HomeActivity extends Activity
         final Bitmap staleFade = pendingCrossfadeBmp;
         pendingCrossfadeBmp = null;
         if (staleFade != null) recycleBitmapSafe(staleFade);
-        bgArt.animate().cancel();
         bgFrost.animate().cancel();
         content.animate().cancel();
         topLeftRow.animate().cancel();
         controlBar.animate().cancel();
-        if (artKey != null && bgArt.getDrawable() != null) {
-            bgArt.setAlpha(1f);
-            bgSharp.setAlpha(1f);
-            bgSharp.setVisibility(View.INVISIBLE);
-        } else {
-            bgSharp.setVisibility(View.VISIBLE);
-            bgSharp.setAlpha(1f);
-        }
         currentRow = 0;
         if (grid != null && grid.dock != null) grid.dock.setScrolling(false);
         bgFrost.setAlpha(0f);
@@ -2252,8 +2262,9 @@ public class HomeActivity extends Activity
         @Override
         public void onLiveVideoChanged(boolean live) {
             inputsLive = live;
-            bgSharp.animate().cancel();
-            bgArt.animate().cancel();
+            // live: start the fade-out from the full canonical state; not live: start the
+            // fade-in from fully covered (alpha 0).
+            settleArtBackdrop(!live);
             bgFrost.animate().cancel();
             if (live) {
                 if (bgFade != null) {
@@ -2282,12 +2293,12 @@ public class HomeActivity extends Activity
 
         @Override
         public void onInputsExited(Runnable afterFadeIn) {
+            final boolean wasCovered = inputsActive && inputsLive;
             inputsActive = false;
             inputsFullscreen = false;
             inputsLive = false;
 
-            bgSharp.animate().cancel();
-            bgArt.animate().cancel();
+            settleArtBackdrop(wasCovered);
             bgFrost.animate().cancel();
             content.animate().cancel();
             topLeftRow.animate().cancel();
@@ -2327,9 +2338,7 @@ public class HomeActivity extends Activity
             bgSharp.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE)
                     .withEndAction(() -> {
                         if (isDestroyed() || isFinishing()) return;
-                        if (artKey != null && bgArt.getDrawable() != null && !inputsActive) {
-                            bgSharp.setVisibility(View.INVISIBLE);
-                        }
+                        if (!inputsActive) settleArtBackdrop();
                         if (afterFadeIn != null) afterFadeIn.run();
                         if (!inputsActive) syncVideo();
                     }).start();
@@ -2369,7 +2378,7 @@ public class HomeActivity extends Activity
             bgSharp.setVisibility(View.VISIBLE);
             bgArt.animate().cancel();
             bgArt.animate().alpha(0f).setStartDelay(0).setDuration(450).withEndAction(() -> {
-                if (artKey == null) bgArt.setImageDrawable(null);
+                if (!isDestroyed() && !isFinishing()) settleArtBackdrop();
             }).start();
             bgFrost.setImageBitmap(wallpaperSoft);
             if (staleFrostFade != null) recycleBitmapSafe(staleFrostFade);
@@ -2471,8 +2480,7 @@ public class HomeActivity extends Activity
             return;
         }
         bgArt.animate().alpha(1f).setStartDelay(0).setDuration(450).withEndAction(() -> {
-            bgSharp.setImageBitmap(wallpaper);
-            bgSharp.setVisibility(View.INVISIBLE);
+            if (!isDestroyed() && !isFinishing()) settleArtBackdrop();
         }).start();
     }
 
