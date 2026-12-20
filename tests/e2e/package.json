@@ -1,0 +1,17 @@
+{
+  "name": "halo-home-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "On-device regression tests for Halo Home (Playwright used only as a test runner, no browser)",
+  "scripts": {
+    "test": "playwright test",
+    "list": "playwright test --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^22.0.0",
+    "pngjs": "^7.0.0",
+    "@types/pngjs": "^6.0.5",
+    "typescript": "^5.6.0"
+  }
+}

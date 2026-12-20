@@ -182,6 +182,17 @@ adb shell settings put secure screensaver_components com.neilturner.aerialviews/
 | **Back** | Close the open panel or return to the top of the home screen |
 | **Home** | Back to the top, from anywhere |
 
+## End-to-end tests
+
+On-device regression tests live in `tests/e2e/` (`@playwright/test` is used only as a test runner; the "browser" is the TV over `adb`). They drive the real launcher, so they need the TV connected and the build under test already deployed (`make deploy`). The Spotify spec also needs the Spotify TV app installed and logged in; it skips itself otherwise.
+
+```bash
+make e2e                                   # installs deps, then runs every spec
+cd tests/e2e && npx playwright test --list # just list the specs
+```
+
+`make e2e` claims the TV before the run and releases it afterwards (via `tv-lock.sh`, see AGENTS.md), and refuses to start while another agent holds it. Set `TV_SKIP_LOCK=1` if you already hold the claim. Screenshots are attached to the HTML report in `tests/e2e/playwright-report/`.
+
 ## Customising
 
 - **Wallpapers.** Home panel → *Wallpaper* and Home Settings → *Look & Glass* open the same

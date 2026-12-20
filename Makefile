@@ -7,7 +7,7 @@ GUARD := $(PKG)/$(PKG).Guard
 OUT ?= /tmp/tvos-screen.png
 
 .DEFAULT_GOAL := help
-.PHONY: help build connect tv-check tv-claim tv-release tv-status volume-ui-halo volume-ui-stock deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers add-wallpaper screenshot logs clean
+.PHONY: help build connect tv-check tv-claim tv-release tv-status volume-ui-halo volume-ui-stock deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers add-wallpaper screenshot logs e2e clean
 
 help:
 	@echo "Halo Home (TVOS) targets:"
@@ -27,6 +27,7 @@ help:
 	@echo "  make volume-ui-halo        Use Halo's Liquid Glass volume HUD (deploy does this)"
 	@echo "  make screenshot [OUT=...]  Capture TV screenshot to $(OUT)"
 	@echo "  make logs                  Stream HaloHome and crash logs"
+	@echo "  make e2e                   Run on-device Playwright regression tests (tests/e2e; claims/releases the TV itself)"
 	@echo "  make clean                 Remove halo/build"
 	@echo ""
 	@echo "TV sharing (agents MUST use these; see AGENTS.md):"
@@ -53,6 +54,12 @@ tv-release:
 
 tv-status:
 	@./tv-lock.sh status
+
+# On-device regression tests. Depends only on `connect`: the Playwright global setup/teardown
+# claims and releases the TV (tv-lock.sh), so do NOT also run tv-check here. TV_SKIP_LOCK=1 disables that.
+e2e: connect
+	@cd tests/e2e && (npm ci --silent 2>/dev/null || npm install --silent)
+	cd tests/e2e && ADB_SERIAL="$(ADB_SERIAL)" npx playwright test
 
 connect:
 	@if [ -n "$(TV_IP)" ]; then $(ADB_BIN) connect $(TV_IP):5555; fi
