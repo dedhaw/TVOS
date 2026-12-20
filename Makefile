@@ -7,7 +7,7 @@ GUARD := $(PKG)/$(PKG).Guard
 OUT ?= /tmp/tvos-screen.png
 
 .DEFAULT_GOAL := help
-.PHONY: help build connect tv-check tv-claim tv-release tv-status volume-ui-halo volume-ui-stock deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers screenshot logs clean
+.PHONY: help build connect tv-check tv-claim tv-release tv-status volume-ui-halo volume-ui-stock deploy debloat restore font wallpaper video-wallpaper apple-wallpapers fit-wallpapers add-wallpaper screenshot logs clean
 
 help:
 	@echo "Halo Home (TVOS) targets:"
@@ -21,7 +21,8 @@ help:
 	@echo "  make video-wallpaper FILE=<path> [NAME=<name>]  Push and set video wallpaper via ./set-video-wallpaper.sh"
 	@echo "  make apple-wallpapers            Install Apple animated aerials and still wallpapers via ./install-apple-wallpapers.sh"
 	@echo "  make more-wallpapers             Install 10 more stills + 3 more videos per category via ./install-more-wallpapers.sh"
-	@echo "  make fit-wallpapers [SIZE=...] [DRY_RUN=1]  Crop letterbox bars & cover-scale TV wallpapers via ./fit-wallpapers.sh"
+	@echo "  make add-wallpaper SRC=<file-or-url> [CATEGORY=nature] [NAME=...] [SET=1]  Fit any image/video (local or URL), push it + its clock depth mask"
+	@echo "  make fit-wallpapers [SIZE=...] [DRY_RUN=1] [STILLS=1] [NO_DEPTH=1]  Fit TV wallpapers to the screen and (re)build clock depth masks"
 	@echo "  make volume-ui-stock       Bring back Fire OS's gray volume bar (Halo's glass HUD hides itself)"
 	@echo "  make volume-ui-halo        Use Halo's Liquid Glass volume HUD (deploy does this)"
 	@echo "  make screenshot [OUT=...]  Capture TV screenshot to $(OUT)"
@@ -127,7 +128,11 @@ more-wallpapers: tv-check connect
 	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./install-more-wallpapers.sh
 
 fit-wallpapers: tv-check connect
-	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./fit-wallpapers.sh $(if $(SIZE),--size "$(SIZE)") $(if $(DRY_RUN),--dry-run)
+	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./fit-wallpapers.sh $(if $(SIZE),--size "$(SIZE)") $(if $(DRY_RUN),--dry-run) $(if $(STILLS),--stills) $(if $(NO_DEPTH),--no-depth)
+
+add-wallpaper: tv-check connect
+	@test -n "$(SRC)" || { echo "usage: make add-wallpaper SRC=<file-or-url> [CATEGORY=...] [NAME=...] [SET=1]" >&2; exit 1; }
+	$(if $(ADB_SERIAL),ADB_SERIAL="$(ADB_SERIAL)" )./add-wallpaper.sh $(if $(CATEGORY),--category "$(CATEGORY)") $(if $(NAME),--name "$(NAME)") $(if $(SET),--set) "$(SRC)"
 
 # Fire OS SystemUI unregisters its volume bar while this stock Android switch is 0; Halo's Guard
 # then shows the Liquid Glass volume HUD instead. Settings only: nothing on /system changes.

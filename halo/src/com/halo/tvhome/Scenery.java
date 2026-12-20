@@ -209,6 +209,19 @@ final class Scenery {
         }
     }
 
+    /**
+     * The depth mask pushed next to a still wallpaper by add-wallpaper.sh / fit-wallpapers.sh:
+     * {@code <file>.depth}, a grey PNG, white where something stands in front of the clock.
+     * Never listed as a wallpaper itself (the extension is not an image one).
+     */
+    static File depthFile(Context c, String name) {
+        if (name == null || !name.startsWith("Photo: ")) return null;
+        File f = resolve(c, name.substring(7));
+        if (f == null) return null;
+        File d = new File(f.getPath() + ".depth");
+        return d.isFile() && d.canRead() ? d : null;
+    }
+
     /** Resolves a filename from files/wallpapers/ (or files/art/ for legacy files). */
     private static File resolve(Context c, String fileName) {
         if (c == null || fileName == null || fileName.isEmpty()) return null;

@@ -31,6 +31,8 @@ Read this file before making changes or running ADB commands.
 | `Guard.java`, `OwnWindow.java`, `HomeRetry.java` | Fire OS 7 HOME-button takeover (`AccessibilityService`, label `Halo home button`) |
 | `Filter.java`, `BootReceiver.java` | Keeps on-TV `personalDNSfilter` (`dnsfilter.android`) alive on HOME, boot, and 15-minute alarms |
 | `InputActivity.java`, `Inputs.java` | Fire TV Edition `TvView` HDMI input switcher + picker dialog |
+| `ClockScreen.java`, `ClockTextView.java`, `DepthMask.java` | Clock home screen mode (Home Settings → Home screen): Liquid Glass digits, and iOS-style depth: sky/land horizon found on the TV (`DepthMask`, pure Java, desktop-testable) merged with an optional Mac-built subject mask `<still>.depth` |
+| `wallpaper-lib.sh`, `add-wallpaper.sh`, `tools/depth-mask.swift` | Wallpaper pipeline: fit any image/video (file or URL) to the TV, Vision subject mask → `<still>.depth` sidecar |
 | `Actions.java` | System shortcuts (`LEANBACK_SETTINGS` first on Fire OS 7) |
 
 ## Hard rules
@@ -74,7 +76,8 @@ make build                                      # Compile & sign halo/build/Halo
 make deploy                                     # Build, install, push font, grant permissions, re-bind Guard, launch
 make wallpaper FILE=~/Pictures/photo.jpg        # Push & activate a static 1080p photo wallpaper
 make video-wallpaper FILE=~/Movies/aerial.mov   # Transcode to 1080p H.264, push & activate animated wallpaper
-make fit-wallpapers                             # Crop letterbox bars & cover-scale TV wallpapers to TV size
+make fit-wallpapers                             # Crop letterbox bars, cover-scale to TV size, (re)build clock depth masks
+make add-wallpaper SRC=<file-or-url> [SET=1]    # Any image/video, local or URL: fit, push, + depth mask for stills
 make font                                       # Push halo/fonts/InterVariable.ttf
 make screenshot OUT=/tmp/tvos-screen.png        # Capture clean PNG screenshot from the TV
 make tv-status                                  # Who holds the TV (SageOx `tv` murmurs)
@@ -87,7 +90,7 @@ make clean                                      # Remove halo/build
 ## Verification checklist before merging a PR
 
 1. `make build` succeeds cleanly against `android-28/android.jar`.
-2. `bash -n fit-wallpapers.sh halo/build.sh set-video-wallpaper.sh set-wallpaper.sh set-icon.sh set-avatar.sh install-font.sh tv-lock.sh` exits `0`.
+2. `bash -n add-wallpaper.sh wallpaper-lib.sh fit-wallpapers.sh halo/build.sh set-video-wallpaper.sh set-wallpaper.sh set-icon.sh set-avatar.sh install-font.sh tv-lock.sh` exits `0`.
 3. `git diff` / `git status` contains zero IP addresses, MACs, serials, keystores, or media assets.
 4. After `make deploy`:
    - `dumpsys accessibility` confirms `Halo home button` is bound.

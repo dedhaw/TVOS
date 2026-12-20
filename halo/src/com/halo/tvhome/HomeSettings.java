@@ -54,6 +54,7 @@ final class HomeSettings extends FrameLayout {
         void openWallpaperPicker();
         void onRotationChanged();
         void onClockFormatChanged();
+        void onHomeScreenModeChanged();
         void onWeatherSettingsChanged(boolean refetch);
         void onAppsChanged();
         void openAppStore();
@@ -608,6 +609,15 @@ final class HomeSettings extends FrameLayout {
                     host.onClockFormatChanged();
                     rebuildPane();
                     status("Clock: " + (next == 0 ? "System" : next == 1 ? "12 hour" : "24 hour"));
+                });
+        valueRow("Home screen", "Grid (apps) or Clock (big time)",
+                prefs.getInt("home_screen_mode", 0) == 1 ? "Clock" : "Grid",
+                () -> {
+                    int next = prefs.getInt("home_screen_mode", 0) == 1 ? 0 : 1;
+                    prefs.edit().putInt("home_screen_mode", next).apply();
+                    host.onHomeScreenModeChanged();
+                    rebuildPane();
+                    status("Home screen: " + (next == 1 ? "Clock" : "Grid"));
                 });
     }
 
