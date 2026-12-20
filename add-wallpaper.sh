@@ -94,7 +94,7 @@ for input in "${INPUTS[@]}"; do
             fi
             "${ADB[@]}" push "$work/$out" "$DIR/$out" </dev/null >/dev/null 2>&1
             echo "  pushed $DIR/$out"
-            [ "$CATEGORY" = "art" ] || wp_push_depth "$work/$out" "$DIR/$out"
+            wp_push_depth "$work/$out" "$DIR/$out"
             label="Photo: $out"
             ;;
         video/*)

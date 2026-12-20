@@ -41,11 +41,19 @@ do {
     exit(1)
 }
 
-// Half the wallpaper's size is plenty: the TV upsamples it with filtering.
+// In screen geometry: the TV cover-fits every photo (centre crop to 16:9, see Art.toScreen), so
+// crop the mask the same way and write it at half the TV's 1920x1080 — the TV upsamples it.
 let ci = CIImage(cvPixelBuffer: buffer)
-let scaled = ci.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+let full = ci.extent
+let target = CGSize(width: 960, height: 540)
+let fit = max(target.width / full.width, target.height / full.height)
+let cropW = target.width / fit, cropH = target.height / fit
+let crop = CGRect(x: full.midX - cropW / 2, y: full.midY - cropH / 2, width: cropW, height: cropH)
+let scaled = ci.cropped(to: crop)
+    .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+    .transformed(by: CGAffineTransform(scaleX: fit, y: fit))
 let ctx = CIContext()
-guard let cg = ctx.createCGImage(scaled, from: scaled.extent, format: .L8,
+guard let cg = ctx.createCGImage(scaled, from: CGRect(origin: .zero, size: target), format: .L8,
                                  colorSpace: CGColorSpaceCreateDeviceGray()),
       let dest = CGImageDestinationCreateWithURL(output as CFURL, UTType.png.identifier as CFString, 1, nil) else {
     exit(1)

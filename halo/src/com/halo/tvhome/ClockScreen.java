@@ -152,7 +152,7 @@ final class ClockScreen extends FrameLayout {
         final Bitmap small;
         final Bitmap band;
         try {
-            small = Bitmap.createScaledBitmap(sharp, Math.max(1, sw / 4), Math.max(1, sh / 4), true);
+            small = Bitmap.createScaledBitmap(sharp, Math.max(1, sw / 2), Math.max(1, sh / 2), true);
             band = Bitmap.createBitmap(sharp, 0, top, sw, bottom - top);
         } catch (Throwable t) {
             return;
@@ -168,7 +168,8 @@ final class ClockScreen extends FrameLayout {
                 if (!small.isRecycled()) small.recycle();
             }
             final Bitmap result = out;
-            android.util.Log.i("HaloClock", "depth " + (out != null ? "on" : "off") + ": " + DepthMask.lastReason);
+            android.util.Log.i("HaloClock", "depth " + (out != null ? "on" : "off") + ": " + DepthMask.lastReason
+                    + (depth != null && depth.isFile() ? "" : " (no subject mask)"));
             ui.post(() -> {
                 if (id != job) {
                     if (result != null) result.recycle();
@@ -231,52 +232,30 @@ final class ClockScreen extends FrameLayout {
     // ---- depth cut-out (worker thread) ---------------------------------------------------
 
     /**
-     * Reads the precomputed subject mask for the band, or null when there is none or it would
-     * hide too much of the digits (a planet or a pattern filling the frame): the top of the
-     * glyphs must stay readable, as on iOS.
+     * Reads the precomputed subject mask (see Scenery.depthFile: screen geometry, any size) for
+     * the band as 0..255 per pixel, or null when there is none.
      */
     private static byte[] subjectAlpha(java.io.File depth, int bw, int bh, int bandTop,
-                                       int screenW, int screenH, int glyphTop, int glyphBottom,
-                                       int clockLeft, int clockRight) {
-        if (depth == null) return null;
+                                       int screenW, int screenH) {
+        if (depth == null || !depth.isFile()) return null;
         Bitmap m = android.graphics.BitmapFactory.decodeFile(depth.getPath());
         if (m == null) return null;
         try {
             int mw = m.getWidth(), mh = m.getHeight();
             int[] row = new int[mw];
             byte[] out = new byte[bw * bh];
+            boolean any = false;
             for (int y = 0; y < bh; y++) {
                 int my = Math.min(mh - 1, (int) ((y + bandTop) * (long) mh / screenH));
                 m.getPixels(row, 0, mw, 0, my, mw, 1);
                 for (int x = 0; x < bw; x++) {
                     int mx = Math.min(mw - 1, (int) (x * (long) mw / screenW));
-                    out[y * bw + x] = (byte) ((row[mx] >> 16) & 0xFF);
+                    int v = (row[mx] >> 16) & 0xFF;
+                    out[y * bw + x] = (byte) v;
+                    if (v > 0) any = true;
                 }
             }
-            // Readability guard, measured over the digits only.
-            int gh = glyphBottom - glyphTop;
-            int topEnd = glyphTop + Math.round(gh * 0.35f);
-            int l = Math.max(0, clockLeft), r = Math.min(bw - 1, clockRight);
-            long top = 0, topN = 0, all = 0, allN = 0;
-            for (int y = Math.max(0, glyphTop - bandTop); y < Math.min(bh, glyphBottom - bandTop); y++) {
-                boolean inTop = y + bandTop < topEnd;
-                for (int x = l; x <= r; x += 2) {
-                    boolean on = (out[y * bw + x] & 0xFF) > 127;
-                    if (on) all++;
-                    allN++;
-                    if (inTop) {
-                        if (on) top++;
-                        topN++;
-                    }
-                }
-            }
-            if (allN == 0 || all == 0) return null;
-            if (top > topN * 0.20f || all > allN * 0.50f) {
-                DepthMask.lastReason += " | subject mask hides too much, skipped";
-                return null;
-            }
-            DepthMask.lastReason += " | subject mask applied";
-            return out;
+            return any ? out : null;
         } finally {
             m.recycle();
         }
@@ -284,7 +263,7 @@ final class ClockScreen extends FrameLayout {
 
     /**
      * Builds an ARGB cut-out of {@code band} holding only what stands in front of the clock (see
-     * {@link DepthMask}), or null when depth is off for this picture.
+     * {@link DepthMask#compose}), or null when depth is off for this picture.
      */
     private static Bitmap buildOccluder(Bitmap small, Bitmap band, int bandTop, int glyphTop,
                                         int glyphBottom, int clockLeft, int clockRight,
@@ -297,21 +276,14 @@ final class ClockScreen extends FrameLayout {
         band.getPixels(px, 0, bw, 0, 0, bw, bh);
         int[] line = DepthMask.line(sp, sw, sh, Math.max(1, bw / sw), px, bw, bh, bandTop,
                 glyphTop, glyphBottom, clockLeft, clockRight);
-        byte[] subject = subjectAlpha(depth, bw, bh, bandTop, screenW, screenH,
-                glyphTop, glyphBottom, clockLeft, clockRight);
-        if (line == null && subject == null) return null;
-        // Land below the line (2px feathered edge) and/or the precomputed subject, whichever is
-        // more opaque.
-        for (int x = 0; x < bw; x++) {
-            int l = line != null ? line[x] : bh;
-            for (int y = 0; y < bh; y++) {
-                int i = y * bw + x;
-                float a = Math.max(0f, Math.min(1f, (y - l + 1) / 2f));
-                if (subject != null) a = Math.max(a, (subject[i] & 0xFF) / 255f);
-                if (a <= 0f) px[i] = 0;
-                else if (a < 1f) px[i] = ((int) (a * 255) << 24) | (px[i] & 0x00FFFFFF);
-                else px[i] |= 0xFF000000;
-            }
+        byte[] subject = subjectAlpha(depth, bw, bh, bandTop, screenW, screenH);
+        if (subject != null) DepthMask.lastReason += ", subject mask";
+        byte[] alpha = DepthMask.compose(line, subject, bw, bh, bandTop, glyphTop, glyphBottom,
+                clockLeft, clockRight);
+        if (alpha == null) return null;
+        for (int i = 0; i < px.length; i++) {
+            int a = alpha[i] & 0xFF;
+            px[i] = a == 0 ? 0 : (a << 24) | (px[i] & 0x00FFFFFF);
         }
         Bitmap out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
         out.setPixels(px, 0, bw, 0, 0, bw, bh);

@@ -101,6 +101,24 @@ while IFS= read -r rel <&3; do
     [ "$DEPTH" -eq 1 ] && wp_push_depth "$TMP_DIR/out.jpg" "$DIR/${rel%.*}.jpg"
 done 3< "$TMP_DIR/stills.txt"
 
+# ---- art: depth masks only ---------------------------------------------------------
+# Artworks are never resized (see above), but they can still be home wallpapers: the mask tool
+# crops its mask to the screen the same way the TV cover-fits the picture.
+if [ "$DEPTH" -eq 1 ]; then
+    "${ADB[@]}" shell -n "cd '$DIR' && find ./art -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \)" </dev/null 2>/dev/null \
+        | tr -d '\r' | sed 's|^\./||' > "$TMP_DIR/art.txt"
+    while IFS= read -r rel <&3; do
+        [ -z "$rel" ] && continue
+        echo "art: $rel"
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "  (dry-run) would build its depth mask"
+            continue
+        fi
+        "${ADB[@]}" pull "$DIR/$rel" "$TMP_DIR/src" </dev/null >/dev/null
+        wp_push_depth "$TMP_DIR/src" "$DIR/$rel"
+    done 3< "$TMP_DIR/art.txt"
+fi
+
 # ---- videos ------------------------------------------------------------------
 if [ "$STILLS_ONLY" -eq 1 ]; then
     echo "done (stills only)"
