@@ -37,8 +37,8 @@ final class GlassConfig {
     private static final int[] CC_WASH_BOTTOM = {0x961C202C, 0x851A1E2A, 0x73181C28, 0x61161A24, 0x4F141822};
     private static final int[] PILL_WASH_TOP = {0x38181C28, 0x2B181C28, 0x1F181C28, 0x14181C28, 0x0A181C28};
     private static final int[] PILL_WASH_BOTTOM = {0x44141824, 0x36141824, 0x26141824, 0x18141824, 0x0C141824};
-    private static final int[] SIDEBAR_WASH_TOP = {0x9CE0E4EE, 0x80DCE0EA, 0x64D8DCE6, 0x48D4D8E2, 0x2ED0D4DE};
-    private static final int[] SIDEBAR_WASH_BOTTOM = {0x85C2C6D2, 0x6CBEC2CE, 0x52BAC0CC, 0x3AB6BCC8, 0x24B2B8C4};
+    private static final int[] SIDEBAR_WASH_TOP = {0x6E1A2230, 0x5A18202E, 0x48181E2C, 0x38181C28, 0x2A161A26};
+    private static final int[] SIDEBAR_WASH_BOTTOM = {0x7A141824, 0x66141824, 0x54141824, 0x44141824, 0x36141824};
     private static final int[] SETTINGS_BACKDROP_TOP = {0x880C0E18, 0x7A0C0E18, 0x6B0C0E18, 0x5C0C0E18, 0x4D0C0E18};
     private static final int[] SETTINGS_BACKDROP_BOTTOM = {0x990A0C16, 0x8A0A0C16, 0x7A0A0C16, 0x6B0A0C16, 0x5C0A0C16};
 
@@ -272,11 +272,11 @@ final class GlassConfig {
     }
 
     static int sidebarWashTop(int clarity) {
-        return lighter ? 0xD9D4D4DC : SIDEBAR_WASH_TOP[idx(clarity)];
+        return SIDEBAR_WASH_TOP[idx(clarity)];
     }
 
     static int sidebarWashBottom(int clarity) {
-        return lighter ? 0xC8B0B0BA : SIDEBAR_WASH_BOTTOM[idx(clarity)];
+        return SIDEBAR_WASH_BOTTOM[idx(clarity)];
     }
 
     private GlassConfig() {}
