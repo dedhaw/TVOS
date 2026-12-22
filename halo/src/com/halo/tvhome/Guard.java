@@ -162,6 +162,28 @@ public final class Guard extends AccessibilityService {
         return g != null && g.covering;
     }
 
+    /**
+     * Injects a real power key through the accessibility framework, putting the TV into
+     * standby. GLOBAL_ACTION_POWER only exists from API 30, so it is invoked reflectively by
+     * its int value (5) — Fire OS 7's AccessibilityManagerService may or may not handle it;
+     * returns false when Guard is not bound or the action is rejected, so callers fall back.
+     */
+    static boolean powerOff() {
+        Guard g = running;
+        if (g == null) return false;
+        try {
+            java.lang.reflect.Method m = AccessibilityService.class.getMethod(
+                    "performGlobalAction", int.class);
+            Object result = m.invoke(g, 5);
+            boolean ok = Boolean.TRUE.equals(result);
+            g.log("power action (5) dispatched ok=" + ok);
+            return ok;
+        } catch (Exception e) {
+            g.log("power action failed: " + e);
+            return false;
+        }
+    }
+
     /** Speculatively raises the cover before leaving Halo Home so Amazon's launcher never flashes. */
     static void preCover() {
         if (paused) return;

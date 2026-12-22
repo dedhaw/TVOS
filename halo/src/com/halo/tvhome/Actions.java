@@ -5,7 +5,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.widget.Toast;
 
 /** System shortcuts used by the sidebar and Control Center. */
@@ -62,9 +65,52 @@ final class Actions {
                 new Intent(Settings.ACTION_SETTINGS));
     }
 
-    /** The TV's own "go to sleep" action (as used by voice commands); screensaver if missing. */
+    /**
+     * Puts the TV to sleep (screen off + standby) — the Control Center "Power Off" button.
+     *
+     * Fire OS 7 gates every Amazon sleep surface (the settings {@code SLEEP} broadcast, the
+     * quicksettings {@code SLEEP_VIEW}, the black curtain) behind {@code signature|amazon}
+     * permissions a third-party app can never hold, and the Google-TV {@code pano} action and
+     * {@code DREAM_SETTINGS} do not resolve on Fire OS at all. {@link PowerManager#goToSleep(long)}
+     * works from the shell, but PowerManagerService rejects non-system UIDs without the
+     * {@code signature|privileged} DEVICE_POWER permission, so a plain app call is a no-op.
+     * The one route that still reaches the power key is the enabled {@link Guard} accessibility
+     * service: {@code performGlobalAction(GLOBAL_ACTION_POWER)} injects a real power key through
+     * AccessibilityManagerService. We try that first, then the reflective call (in case a build
+     * permits it). On Fire OS 7 both are no-ops in practice — the injected key is dropped by
+     * the power-key handling and the service call is permission-gated — so a short check
+     * afterwards falls back to sleep mode, the closest legitimate "off" state a third-party app
+     * can reach: the wallpaper full-screen, static, instead of the screensaver that changes. The
+     * boolean from the power action is not trusted: it reports dispatch, not standby.
+     */
     static void sleep(Context c) {
-        start(c, new Intent("com.google.android.pano.action.SLEEP"), new Intent(Settings.ACTION_DREAM_SETTINGS));
+        Guard.powerOff();
+        try {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                java.lang.reflect.Method goToSleep =
+                        PowerManager.class.getMethod("goToSleep", long.class);
+                goToSleep.invoke(pm, SystemClock.uptimeMillis());
+                Log.i("Halo", "sleep: goToSleep invoked");
+            }
+        } catch (Exception e) {
+            Log.i("Halo", "sleep: goToSleep failed: " + e);
+        }
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            if (pm == null || pm.isInteractive()) {
+                Log.i("Halo", "sleep: still awake, showing wallpaper");
+                sleepMode(c);
+            } else {
+                Log.i("Halo", "sleep: TV went to standby");
+            }
+        }, 600);
+    }
+
+    /** Starts sleep mode: the wallpaper full-screen, static. */
+    static void sleepMode(Context c) {
+        Intent i = new Intent(c, SleepModeActivity.class);
+        c.startActivity(i);
     }
 
     static void screensaverNow(Context c) {
