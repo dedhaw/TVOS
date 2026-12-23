@@ -172,7 +172,13 @@ final class InputsController {
             if (tunedId == null || !tunedId.equals(inputId)) return;
             boolean pending = reason == TvInputManager.VIDEO_UNAVAILABLE_REASON_TUNING
                     || reason == TvInputManager.VIDEO_UNAVAILABLE_REASON_BUFFERING;
-            if (!pending) onSignalState(NO_SIGNAL);
+            if (pending) return;
+            if (fullscreen && videoLive) {
+                ui.removeCallbacks(noSignalTask);
+                ui.postDelayed(noSignalTask, 1200L);
+            } else {
+                onSignalState(NO_SIGNAL);
+            }
         }
     };
 
