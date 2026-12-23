@@ -293,7 +293,18 @@ final class ControlPanels {
         bar.post(() -> updateFillWidth(bar, fill, curPct[0]));
         bar.setTag("brightness_slider");
 
+        boolean canWrite = false;
+        try {
+            canWrite = Settings.System.canWrite(act);
+        } catch (Exception ignored) {
+        }
+        final boolean canWriteFinal = canWrite;
+
         bar.setOnKeyListener((v, keyCode, event) -> {
+            if (!canWriteFinal) {
+                if (fx != null) fx.edge();
+                return true;
+            }
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                 if (curPct[0] > 5) {
@@ -325,25 +336,32 @@ final class ControlPanels {
                 new String[] {"Dim 25%", "Mid 60%", "Max 100%"},
                 new Runnable[] {
                         () -> {
-                            setBrightnessPct(act, bar, fill, pctView, curPct, 25);
-                            if (fx != null) fx.select();
+                            if (canWriteFinal) {
+                                setBrightnessPct(act, bar, fill, pctView, curPct, 25);
+                                if (fx != null) fx.select();
+                            } else {
+                                if (fx != null) fx.edge();
+                            }
                         },
                         () -> {
-                            setBrightnessPct(act, bar, fill, pctView, curPct, 60);
-                            if (fx != null) fx.select();
+                            if (canWriteFinal) {
+                                setBrightnessPct(act, bar, fill, pctView, curPct, 60);
+                                if (fx != null) fx.select();
+                            } else {
+                                if (fx != null) fx.edge();
+                            }
                         },
                         () -> {
-                            setBrightnessPct(act, bar, fill, pctView, curPct, 100);
-                            if (fx != null) fx.select();
+                            if (canWriteFinal) {
+                                setBrightnessPct(act, bar, fill, pctView, curPct, 100);
+                                if (fx != null) fx.select();
+                            } else {
+                                if (fx != null) fx.edge();
+                            }
                         }
                 },
                 42);
 
-        boolean canWrite = false;
-        try {
-            canWrite = Settings.System.canWrite(act);
-        } catch (Exception ignored) {
-        }
         if (!canWrite) {
             d.row(R.drawable.ic_gear, "Allow System Backlight", "Required for global TV brightness", () -> {
                 Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
