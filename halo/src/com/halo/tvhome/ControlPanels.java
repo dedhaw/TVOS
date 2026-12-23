@@ -3,6 +3,7 @@ package com.halo.tvhome;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -277,7 +278,7 @@ final class ControlPanels {
 
         d.addCustom(row, 72);
 
-        // Volume-selector style bar with gradient
+        // Volume-selector style bar with gradient (visual indicator only)
         final View bar = new Bar(act);
         Bar barView = (Bar) bar;
         barView.setValue(cur / 100f);
@@ -286,7 +287,7 @@ final class ControlPanels {
         bar.setPadding(0, Ui.dp(9), 0, 0);
         d.addCustom(bar, 36);
 
-        // Keyboard handling on the row
+        // Keyboard handling: adjust percentage display, then open Amazon's backlight settings
         row.setOnFocusChangeListener((v, hasFocus) -> {
             if (fx != null) {
                 if (hasFocus) fx.focus();
@@ -295,36 +296,24 @@ final class ControlPanels {
         });
 
         row.setOnKeyListener((v, keyCode, event) -> {
-            if (!canWriteFinal) {
-                if (fx != null) fx.edge();
-                return true;
-            }
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                if (curPct[0] > 5) {
-                    int next = Math.max(5, curPct[0] - 5);
-                    setBrightnessPct(act, row, bar, pctView, curPct, next);
-                    if (fx != null) fx.focus();
-                } else if (fx != null) {
-                    fx.edge();
-                }
-                return true;
-            }
-            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (curPct[0] < 100) {
-                    int next = Math.min(100, curPct[0] + 5);
-                    setBrightnessPct(act, row, bar, pctView, curPct, next);
-                    if (fx != null) fx.focus();
-                } else if (fx != null) {
-                    fx.edge();
-                }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                // Update percentage display
+                int delta = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -5 : 5;
+                int next = Math.max(5, Math.min(100, curPct[0] + delta));
+                curPct[0] = next;
+                pctView.setText(next + "%");
+                barView.setValue(next / 100f);
+                if (fx != null) fx.focus();
+                // Open Amazon's Display settings where the real backlight slider lives
+                Actions.display(act);
                 return true;
             }
             return false;
         });
 
         if (!canWrite) {
-            d.row(R.drawable.ic_gear, "Allow System Backlight", "Required for global TV brightness", () -> {
+            d.row(R.drawable.ic_gear, "Allow System Backlight", "Requires system settings access", () -> {
                 Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
                         Uri.parse("package:" + act.getPackageName()));
                 Actions.start(act, i);
@@ -567,20 +556,23 @@ final class ControlPanels {
 
     private static void applyBrightness(Activity act, int pct) {
         int val = Math.max(13, Math.min(255, Math.round(pct * 255f / 100f)));
+        // Try to write brightness through multiple paths (Fire TV may use alternative keys)
+        try {
+            if (Settings.System.canWrite(act)) {
+                ContentResolver cr = act.getContentResolver();
+                // Standard Android path
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, val);
+            }
+        } catch (Exception ignored) {
+        }
+        // Also try WindowManager.LayoutParams.screenBrightness
         try {
             WindowManager.LayoutParams lp = act.getWindow().getAttributes();
             if (lp != null) {
                 lp.screenBrightness = val / 255f;
                 act.getWindow().setAttributes(lp);
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            if (Settings.System.canWrite(act)) {
-                ContentResolver cr = act.getContentResolver();
-                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE,
-                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
-                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, val);
             }
         } catch (Exception ignored) {
         }
