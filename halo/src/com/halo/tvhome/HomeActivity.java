@@ -467,7 +467,7 @@ public class HomeActivity extends Activity
     }
 
     private void settleArtBackdrop() {
-        settleArtBackdrop(inputsActive && inputsLive);
+        settleArtBackdrop(inputsActive && (inputsLive || inputsFullscreen));
     }
 
     /**
@@ -494,7 +494,7 @@ public class HomeActivity extends Activity
     }
 
     private void ensureBackdropVisible() {
-        if (inputsActive && inputsLive) return;
+        if (inputsActive && (inputsLive || inputsFullscreen)) return;
         settleArtBackdrop();
         if (bgFrost != null && !inputsActive) {
             bgFrost.animate().cancel();
@@ -2250,7 +2250,14 @@ public class HomeActivity extends Activity
                                 }
                             }).start();
                 }
-                if (!inputsLive) {
+                if (!inputsLive && !fullscreen) {
+                    bgSharp.animate().cancel();
+                    bgSharp.setVisibility(View.VISIBLE);
+                    bgSharp.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
+                    if (artKey != null) {
+                        bgArt.animate().cancel();
+                        bgArt.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
+                    }
                     bgFrost.animate().cancel();
                     bgFrost.animate().alpha(0.45f).setDuration(320).setInterpolator(AppTile.EASE).start();
                 }
@@ -2262,9 +2269,6 @@ public class HomeActivity extends Activity
         @Override
         public void onLiveVideoChanged(boolean live) {
             inputsLive = live;
-            // live: start the fade-out from the full canonical state; not live: start the
-            // fade-in from fully covered (alpha 0).
-            settleArtBackdrop(!live);
             bgFrost.animate().cancel();
             if (live) {
                 if (bgFade != null) {
@@ -2275,12 +2279,32 @@ public class HomeActivity extends Activity
                 final Bitmap staleFade = pendingCrossfadeBmp;
                 pendingCrossfadeBmp = null;
                 if (staleFade != null) recycleBitmapSafe(staleFade);
-                bgSharp.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
-                if (artKey != null) {
-                    bgArt.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
+                if (bgSharp.getAlpha() > 0f) {
+                    bgSharp.animate().cancel();
+                    bgSharp.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
+                } else {
+                    bgSharp.animate().cancel();
+                    bgSharp.setAlpha(0f);
                 }
-                bgFrost.animate().alpha(0f).setDuration(360).setInterpolator(AppTile.EASE).start();
+                if (artKey != null && bgArt.getAlpha() > 0f) {
+                    bgArt.animate().cancel();
+                    bgArt.animate().alpha(0f).setDuration(420).setInterpolator(AppTile.EASE).start();
+                } else {
+                    bgArt.animate().cancel();
+                    bgArt.setAlpha(0f);
+                }
+                if (bgFrost.getAlpha() > 0f) {
+                    bgFrost.animate().alpha(0f).setDuration(360).setInterpolator(AppTile.EASE).start();
+                } else {
+                    bgFrost.setAlpha(0f);
+                }
+            } else if (inputsFullscreen) {
+                // Never flash the Home wallpaper over fullscreen HDMI during a brief signal drop.
+                settleArtBackdrop(true);
+                bgFrost.setAlpha(0f);
             } else {
+                // Start the fade-in from fully covered (alpha 0) in preview mode.
+                settleArtBackdrop(true);
                 bgSharp.setVisibility(View.VISIBLE);
                 bgSharp.animate().alpha(1f).setDuration(300).setInterpolator(AppTile.EASE).start();
                 if (artKey != null) {
@@ -2473,7 +2497,7 @@ public class HomeActivity extends Activity
             if (staleFrost != null) recycleBitmapSafe(staleFrost);
             rebuildGlass();
         }
-        if (inputsActive && inputsLive) {
+        if (inputsActive && (inputsLive || inputsFullscreen)) {
             bgArt.setAlpha(0f);
             bgSharp.setImageBitmap(wallpaper);
             bgSharp.setVisibility(View.VISIBLE);
