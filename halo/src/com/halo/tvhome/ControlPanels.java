@@ -9,6 +9,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Outline;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -222,77 +223,6 @@ final class ControlPanels {
         }
         final int[] curPct = new int[] {Math.max(5, Math.min(100, Math.round(curVal * 100f / 255f)))};
 
-        d.header(R.drawable.ic_brightness, "Display", "Backlight · " + curPct[0] + "%");
-        d.section("Brightness");
-
-        final FrameLayout bar = new FrameLayout(act);
-        bar.setBackground(Glass.clearCard(16, d.panelColor()));
-        bar.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View v, Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Ui.dp(16));
-            }
-        });
-        bar.setClipToOutline(true);
-        bar.setFocusable(true);
-        Glass.interactive(bar, 1.03f, false);
-
-        final View fill = new View(act);
-        StateListDrawable fillBg = new StateListDrawable();
-        fillBg.addState(new int[] {android.R.attr.state_focused}, new ColorDrawable(0xFFE5E5EA));
-        fillBg.addState(new int[] {}, new ColorDrawable(0x66FFFFFF));
-        fill.setBackground(fillBg);
-        fill.setDuplicateParentStateEnabled(true);
-        bar.addView(fill, new FrameLayout.LayoutParams(0, -1, Gravity.START));
-
-        LinearLayout content = new LinearLayout(act);
-        content.setOrientation(LinearLayout.HORIZONTAL);
-        content.setGravity(Gravity.CENTER_VERTICAL);
-        content.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
-        content.setDuplicateParentStateEnabled(true);
-
-        ImageView iv = new ImageView(act);
-        iv.setImageResource(R.drawable.ic_brightness);
-        iv.setImageTintList(Glass.FG);
-        iv.setDuplicateParentStateEnabled(true);
-        content.addView(iv, new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18)));
-
-        TextView label = new TextView(act);
-        label.setText("Brightness");
-        label.setTextSize(11);
-        label.setTypeface(Ui.font(640));
-        label.setTextColor(Glass.FG);
-        label.setSingleLine(true);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        label.setIncludeFontPadding(false);
-        label.setDuplicateParentStateEnabled(true);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, -2, 1f);
-        llp.leftMargin = Ui.dp(10);
-        content.addView(label, llp);
-
-        final TextView pctView = new TextView(act);
-        pctView.setText(curPct[0] + "%");
-        pctView.setTextSize(11);
-        pctView.setTypeface(Ui.font(640));
-        pctView.setTextColor(Glass.FG);
-        pctView.setSingleLine(true);
-        pctView.setIncludeFontPadding(false);
-        pctView.setDuplicateParentStateEnabled(true);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
-        plp.leftMargin = Ui.dp(8);
-        content.addView(pctView, plp);
-
-        bar.addView(content, new FrameLayout.LayoutParams(-1, -1));
-
-        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int bw = r - l;
-            if (bw > 0 && bw != (or - ol)) {
-                v.post(() -> updateFillWidth(bar, fill, curPct[0]));
-            }
-        });
-        bar.post(() -> updateFillWidth(bar, fill, curPct[0]));
-        bar.setTag("brightness_slider");
-
         boolean canWrite = false;
         try {
             canWrite = Settings.System.canWrite(act);
@@ -300,7 +230,71 @@ final class ControlPanels {
         }
         final boolean canWriteFinal = canWrite;
 
-        bar.setOnKeyListener((v, keyCode, event) -> {
+        final int cur = curPct[0];
+
+        d.header(R.drawable.ic_brightness, "Display", "Backlight · " + cur + "%");
+        d.section("Brightness");
+
+        // Volume-selector style row: icon + label + value
+        final LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(12));
+        row.setFocusable(true);
+        row.setBackground(Glass.clearCard(16, d.panelColor()));
+        Glass.lift(row, 1f);
+
+        ImageView iv = new ImageView(act);
+        iv.setImageResource(R.drawable.ic_brightness);
+        iv.setImageTintList(Glass.FG);
+        iv.setDuplicateParentStateEnabled(true);
+        row.addView(iv, new LinearLayout.LayoutParams(Ui.dp(20), Ui.dp(20)));
+
+        TextView label = new TextView(act);
+        label.setText("Brightness");
+        label.setTextSize(14);
+        label.setTypeface(Ui.font(600));
+        label.setTextColor(Glass.FG);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setIncludeFontPadding(false);
+        label.setDuplicateParentStateEnabled(true);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, -2, 1f);
+        llp.leftMargin = Ui.dp(12);
+        row.addView(label, llp);
+
+        final TextView pctView = new TextView(act);
+        pctView.setText(cur + "%");
+        pctView.setTextSize(14);
+        pctView.setTypeface(Ui.font(600));
+        pctView.setTextColor(Glass.FG);
+        pctView.setSingleLine(true);
+        pctView.setIncludeFontPadding(false);
+        pctView.setDuplicateParentStateEnabled(true);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+        plp.leftMargin = Ui.dp(8);
+        row.addView(pctView, plp);
+
+        d.addCustom(row, 72);
+
+        // Volume-selector style bar with gradient
+        final View bar = new Bar(act);
+        Bar barView = (Bar) bar;
+        barView.setValue(cur / 100f);
+        barView.setColors(0xFFE0E0F0, 0xFFB0B0B0);
+        barView.setGradient(0xFFB0E0FF, 0xFFFFD08A, 0xFFFF8A1F);
+        bar.setPadding(0, Ui.dp(9), 0, 0);
+        d.addCustom(bar, 36);
+
+        // Keyboard handling on the row
+        row.setOnFocusChangeListener((v, hasFocus) -> {
+            if (fx != null) {
+                if (hasFocus) fx.focus();
+                else fx.edge();
+            }
+        });
+
+        row.setOnKeyListener((v, keyCode, event) -> {
             if (!canWriteFinal) {
                 if (fx != null) fx.edge();
                 return true;
@@ -309,7 +303,7 @@ final class ControlPanels {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                 if (curPct[0] > 5) {
                     int next = Math.max(5, curPct[0] - 5);
-                    setBrightnessPct(act, bar, fill, pctView, curPct, next);
+                    setBrightnessPct(act, row, bar, pctView, curPct, next);
                     if (fx != null) fx.focus();
                 } else if (fx != null) {
                     fx.edge();
@@ -319,7 +313,7 @@ final class ControlPanels {
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 if (curPct[0] < 100) {
                     int next = Math.min(100, curPct[0] + 5);
-                    setBrightnessPct(act, bar, fill, pctView, curPct, next);
+                    setBrightnessPct(act, row, bar, pctView, curPct, next);
                     if (fx != null) fx.focus();
                 } else if (fx != null) {
                     fx.edge();
@@ -328,39 +322,6 @@ final class ControlPanels {
             }
             return false;
         });
-
-        d.addCustom(bar, 46);
-
-        d.tiles(
-                new int[] {R.drawable.ic_moon, R.drawable.ic_brightness, R.drawable.ic_w_sun},
-                new String[] {"Dim 25%", "Mid 60%", "Max 100%"},
-                new Runnable[] {
-                        () -> {
-                            if (canWriteFinal) {
-                                setBrightnessPct(act, bar, fill, pctView, curPct, 25);
-                                if (fx != null) fx.select();
-                            } else {
-                                if (fx != null) fx.edge();
-                            }
-                        },
-                        () -> {
-                            if (canWriteFinal) {
-                                setBrightnessPct(act, bar, fill, pctView, curPct, 60);
-                                if (fx != null) fx.select();
-                            } else {
-                                if (fx != null) fx.edge();
-                            }
-                        },
-                        () -> {
-                            if (canWriteFinal) {
-                                setBrightnessPct(act, bar, fill, pctView, curPct, 100);
-                                if (fx != null) fx.select();
-                            } else {
-                                if (fx != null) fx.edge();
-                            }
-                        }
-                },
-                42);
 
         if (!canWrite) {
             d.row(R.drawable.ic_gear, "Allow System Backlight", "Required for global TV brightness", () -> {
@@ -589,7 +550,7 @@ final class ControlPanels {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
-    private static void setBrightnessPct(Activity act, FrameLayout bar, View fill, TextView pctView,
+    private static void setBrightnessPct(Activity act, View bar, View fill, TextView pctView,
                                          int[] curPct, int nextPct) {
         int clamped = Math.max(5, Math.min(100, nextPct));
         curPct[0] = clamped;
@@ -598,7 +559,7 @@ final class ControlPanels {
         updateFillWidth(bar, fill, clamped);
     }
 
-    private static void updateFillWidth(FrameLayout bar, View fill, int pct) {
+    private static void updateFillWidth(View bar, View fill, int pct) {
         int bw = bar.getWidth();
         if (bw <= 0) return;
         int targetW = Math.max(Ui.dp(12), Math.round(bw * (pct / 100f)));
