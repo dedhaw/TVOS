@@ -560,12 +560,8 @@ final class ControlPanels {
     }
 
     private static void updateFillWidth(View bar, View fill, int pct) {
-        int bw = bar.getWidth();
-        if (bw <= 0) return;
-        int targetW = Math.max(Ui.dp(12), Math.round(bw * (pct / 100f)));
-        if (fill.getLayoutParams().width != targetW) {
-            fill.getLayoutParams().width = targetW;
-            fill.requestLayout();
+        if (bar instanceof Bar) {
+            ((Bar) bar).setValue(pct / 100f);
         }
     }
 
