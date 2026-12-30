@@ -84,6 +84,8 @@ public final class Guard extends AccessibilityService {
     /** Ours normally resumes before the screen-on broadcast; this only waits for a late resume. */
     private static final long UNSEEN_WAKE_MS = 1000;
     private static final int TRACE_SIZE = 40;
+    private static final String PREF_DIM_PCT = "dim_pct";
+    private static final float MAX_DIM_ALPHA = 0.78f;
 
     private static volatile boolean paused;
     private static volatile Bitmap coverBackdrop;
@@ -104,8 +106,10 @@ public final class Guard extends AccessibilityService {
     private int traceNext;
     private WindowManager wm;
     private WindowManager.LayoutParams coverLp;
+    private WindowManager.LayoutParams dimLp;
     private VolumeHud volumeHud;
     private View cover;
+    private View dimmer;
     private BitmapDrawable coverDrawable;
     private int coverGen;
     private volatile boolean covering;
@@ -160,6 +164,45 @@ public final class Guard extends AccessibilityService {
     static boolean isCovering() {
         Guard g = running;
         return g != null && g.covering;
+    }
+
+    /** Returns the persisted global software-dimmer brightness percentage (5..100). */
+    static int getDimLevel(Context c) {
+        int pct = c.getSharedPreferences("halo", MODE_PRIVATE).getInt(PREF_DIM_PCT, 100);
+        return Math.max(5, Math.min(100, pct));
+    }
+
+    /** Applies and persists a global software dimmer level (100 = transparent, 5 = max dim). */
+    static void setDimLevel(Context c, int pct) {
+        final int clamped = Math.max(5, Math.min(100, pct));
+        c.getSharedPreferences("halo", MODE_PRIVATE).edit().putInt(PREF_DIM_PCT, clamped).apply();
+        final Guard g = running;
+        if (g == null) return;
+        Runnable r = () -> {
+            if (running == g) g.applyDimLevel(clamped);
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
+        } else {
+            g.handler.post(r);
+        }
+    }
+
+    private static float dimAlphaForPct(int pct) {
+        int clamped = Math.max(5, Math.min(100, pct));
+        if (clamped >= 100) return 0f;
+        return ((100 - clamped) / 95f) * MAX_DIM_ALPHA;
+    }
+
+    private void applyDimLevel(int pct) {
+        if (dimmer == null || dimLp == null || wm == null) return;
+        float alpha = dimAlphaForPct(pct);
+        if (dimLp.alpha == alpha) return;
+        dimLp.alpha = alpha;
+        try {
+            wm.updateViewLayout(dimmer, dimLp);
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -284,7 +327,22 @@ public final class Guard extends AccessibilityService {
             }
         }
         applyCoverBackground(coverBackdrop);
-        if (wm != null) wm.addView(view, lp);
+        dimmer = new View(this);
+        dimmer.setBackgroundColor(0xFF000000);
+        dimLp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        dimLp.windowAnimations = 0;
+        dimLp.alpha = dimAlphaForPct(getDimLevel(this));
+        if (wm != null) {
+            wm.addView(dimmer, dimLp);
+            wm.addView(view, lp);
+        }
         volumeHud = new VolumeHud(this, wm);
         volumeHud.start();
         registerReceiver(screenOn, new IntentFilter(Intent.ACTION_SCREEN_ON));
@@ -309,6 +367,16 @@ public final class Guard extends AccessibilityService {
             unregisterReceiver(closeDialogs);
         } catch (IllegalArgumentException ignored) {
         }
+        if (dimmer != null) {
+            if (wm != null) {
+                try {
+                    wm.removeView(dimmer);
+                } catch (Exception ignored) {
+                }
+            }
+            dimmer = null;
+        }
+        dimLp = null;
         if (cover != null) {
             cover.animate().cancel();
             cover.setBackground(null);

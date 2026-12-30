@@ -9,8 +9,8 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Outline;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -20,6 +20,7 @@ import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
+import android.util.Log;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
@@ -210,30 +211,10 @@ final class ControlPanels {
     }
 
     static void buildDisplay(Activity act, Dropdown d, SoundFx fx, Runnable onOpenSystemDisplay) {
-        int curVal = 128;
-        try {
-            curVal = Settings.System.getInt(act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
-        } catch (Exception ignored) {
-        }
-        try {
-            WindowManager.LayoutParams wlp = act.getWindow().getAttributes();
-            if (wlp != null && wlp.screenBrightness > 0f) {
-                curVal = Math.round(wlp.screenBrightness * 255f);
-            }
-        } catch (Exception ignored) {
-        }
-        final int[] curPct = new int[] {Math.max(5, Math.min(100, Math.round(curVal * 100f / 255f)))};
-
-        boolean canWrite = false;
-        try {
-            canWrite = Settings.System.canWrite(act);
-        } catch (Exception ignored) {
-        }
-        final boolean canWriteFinal = canWrite;
-
+        final int[] curPct = new int[] {Guard.getDimLevel(act)};
         final int cur = curPct[0];
 
-        d.header(R.drawable.ic_brightness, "Display", "Backlight · " + cur + "%");
+        d.header(R.drawable.ic_brightness, "Display", "Dimmer · " + cur + "%");
         d.section("Brightness");
 
         // Volume-selector style row: icon + label + value
@@ -278,16 +259,15 @@ final class ControlPanels {
 
         d.addCustom(row, 72);
 
-        // Volume-selector style bar with gradient (visual indicator only)
-        final View bar = new Bar(act);
-        Bar barView = (Bar) bar;
+        // Volume-selector style bar with gradient
+        final Bar barView = new Bar(act);
         barView.setValue(cur / 100f);
         barView.setColors(0xFFE0E0F0, 0xFFB0B0B0);
         barView.setGradient(0xFFB0E0FF, 0xFFFFD08A, 0xFFFF8A1F);
-        bar.setPadding(0, Ui.dp(9), 0, 0);
-        d.addCustom(bar, 36);
+        barView.setPadding(0, Ui.dp(9), 0, 0);
+        barView.setFocusable(true);
+        d.addCustom(barView, 36);
 
-        // Keyboard handling: adjust percentage display, then open Amazon's backlight settings
         row.setOnFocusChangeListener((v, hasFocus) -> {
             if (fx != null) {
                 if (hasFocus) fx.focus();
@@ -295,30 +275,24 @@ final class ControlPanels {
             }
         });
 
-        row.setOnKeyListener((v, keyCode, event) -> {
+        View.OnKeyListener stepDimmer = (v, keyCode, event) -> {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                // Update percentage display
-                int delta = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -5 : 5;
-                int next = Math.max(5, Math.min(100, curPct[0] + delta));
-                curPct[0] = next;
-                pctView.setText(next + "%");
-                barView.setValue(next / 100f);
-                if (fx != null) fx.focus();
-                // Open Amazon's Display settings where the real backlight slider lives
-                Actions.display(act);
-                return true;
+            if (keyCode != KeyEvent.KEYCODE_DPAD_LEFT && keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) {
+                return false;
             }
-            return false;
-        });
-
-        if (!canWrite) {
-            d.row(R.drawable.ic_gear, "Allow System Backlight", "Requires system settings access", () -> {
-                Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                        Uri.parse("package:" + act.getPackageName()));
-                Actions.start(act, i);
-            });
-        }
+            int delta = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -5 : 5;
+            int next = Math.max(5, Math.min(100, curPct[0] + delta));
+            curPct[0] = next;
+            pctView.setText(next + "%");
+            barView.setValue(next / 100f);
+            if (fx != null) fx.focus();
+            Guard.setDimLevel(act, next);
+            return true;
+        };
+        row.setTag("brightness_slider");
+        barView.setTag("brightness_slider");
+        row.setOnKeyListener(stepDimmer);
+        barView.setOnKeyListener(stepDimmer);
 
         d.row(R.drawable.ic_tv, "More Display Settings…", null, onOpenSystemDisplay);
     }
