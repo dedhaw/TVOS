@@ -1,7 +1,9 @@
 package com.halo.tvhome;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
@@ -106,7 +108,18 @@ final class AppStoreOverlay extends FrameLayout {
     private int activeTab = TAB_FEATURED;
     private Bitmap lastBehind;
     private Runnable statusReset;
-    private boolean released = false;
+    private volatile boolean released = false;
+    private boolean packageReceiverRegistered = false;
+
+    private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (released || !isOpen() || intent == null) return;
+            if (!Intent.ACTION_PACKAGE_ADDED.equals(intent.getAction())) return;
+            refreshCardsInstallState();
+            if (host != null) host.onAppsChanged();
+        }
+    };
 
     // Search state
     private EditText searchInput;
@@ -358,6 +371,8 @@ final class AppStoreOverlay extends FrameLayout {
         activeTab = TAB_FEATURED;
         selectTab(TAB_FEATURED);
         setVisibility(VISIBLE);
+        registerPackageReceiver();
+        prewarmCuratedIcons();
         setAlpha(0f);
         animate().alpha(1f).setDuration(220).setInterpolator(AppTile.EASE).start();
         post(() -> {
@@ -368,6 +383,7 @@ final class AppStoreOverlay extends FrameLayout {
 
     void close() {
         if (!isOpen()) return;
+        unregisterPackageReceiver();
         hideKeyboard();
         stopServer();
         setVisibility(GONE);
@@ -406,6 +422,7 @@ final class AppStoreOverlay extends FrameLayout {
 
     void release() {
         released = true;
+        unregisterPackageReceiver();
         stopServer();
         ui.removeCallbacksAndMessages(null);
         installer.release();
@@ -413,6 +430,67 @@ final class AppStoreOverlay extends FrameLayout {
         iconWorker.shutdownNow();
         clearCards();
         iconCache.evictAll();
+        final Bitmap prev = lastBehind;
+        lastBehind = null;
+        Drawable bg = backdrop.getBackground();
+        backdrop.setBackground(null);
+        if (bg instanceof FrostDrawable) ((FrostDrawable) bg).releaseRefracted();
+        if (prev != null && !prev.isRecycled()) {
+            prev.recycle();
+        }
+    }
+
+    private void registerPackageReceiver() {
+        if (packageReceiverRegistered || released) return;
+        IntentFilter filter = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        filter.addDataScheme("package");
+        try {
+            getContext().registerReceiver(packageReceiver, filter);
+            packageReceiverRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterPackageReceiver() {
+        if (!packageReceiverRegistered) return;
+        packageReceiverRegistered = false;
+        try {
+            getContext().unregisterReceiver(packageReceiver);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void prewarmCuratedIcons() {
+        if (released || worker.isShutdown()) return;
+        final List<AppCatalog.Item> items = AppCatalog.curated(AppCatalog.CAT_FEATURED);
+        if (items == null || items.isEmpty()) return;
+        try {
+            worker.execute(() -> {
+                for (AppCatalog.Item item : items) {
+                    if (released || !isOpen() || activeTab != TAB_FEATURED
+                            || searchInFlight || Thread.currentThread().isInterrupted()) {
+                        return;
+                    }
+                    String url = item.iconUrl;
+                    if (TextUtils.isEmpty(url)) continue;
+                    Bitmap cached = iconCache.get(url);
+                    if (cached != null && !cached.isRecycled()) continue;
+                    Bitmap bmp = null;
+                    try {
+                        bmp = AppCatalog.fetchIcon(url);
+                    } catch (Exception ignored) {
+                    }
+                    if (bmp != null && !bmp.isRecycled()) {
+                        if (released || !isOpen()) {
+                            bmp.recycle();
+                            return;
+                        }
+                        iconCache.put(url, bmp);
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     // ---- tabs / panes ----------------------------------------------------------------------
@@ -679,12 +757,108 @@ final class AppStoreOverlay extends FrameLayout {
             hint.setPadding(0, Ui.dp(4), 0, 0);
             empty.addView(hint);
             searchResultsContainer.addView(empty);
-            return;
+        } else {
+            sectionHeaderInto(searchResultsContainer,
+                    lastSearchResults.size() + " result" + (lastSearchResults.size() == 1 ? "" : "s"));
+            addAppGridInto(searchResultsContainer, lastSearchResults);
         }
 
-        sectionHeaderInto(searchResultsContainer,
-                lastSearchResults.size() + " result" + (lastSearchResults.size() == 1 ? "" : "s"));
-        addAppGridInto(searchResultsContainer, lastSearchResults);
+        if (AppCatalog.hasAmazonAppstore(c)) {
+            searchResultsContainer.addView(buildAmazonSearchCard(lastSearchQuery));
+        }
+    }
+
+    private View buildAmazonSearchCard(final String query) {
+        final Context c = getContext();
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(15), Ui.dp(13), Ui.dp(15), Ui.dp(13));
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setBackground(storeTileDrawable(16));
+        row.setElevation(Ui.dp(2));
+        Glass.lift(row, 1.015f);
+
+        FrameLayout iconWrap = new FrameLayout(c);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setCornerRadius(Ui.dp(13));
+        iconBg.setColor(0xFF252D42);
+        iconBg.setStroke(Math.max(1, Ui.dp(0.75f)), 0x2EFFFFFF);
+        iconWrap.setBackground(iconBg);
+
+        ImageView icon = new ImageView(c);
+        icon.setImageResource(R.drawable.ic_store);
+        icon.setImageTintList(ColorStateList.valueOf(0xFF5AC8FA));
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        iconWrap.addView(icon, new FrameLayout.LayoutParams(Ui.dp(22), Ui.dp(22), Gravity.CENTER));
+
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(Ui.dp(44), Ui.dp(44));
+        iconLp.rightMargin = Ui.dp(14);
+        row.addView(iconWrap, iconLp);
+
+        LinearLayout metaCol = new LinearLayout(c);
+        metaCol.setOrientation(LinearLayout.VERTICAL);
+        metaCol.setDuplicateParentStateEnabled(true);
+
+        TextView title = text(13, 700, 0xFFFFFFFF);
+        title.setText("Search in Amazon Appstore");
+        title.setDuplicateParentStateEnabled(true);
+        title.setTextColor(INK_PRIMARY);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        metaCol.addView(title, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView sub = text(10.5f, 500, 0xFFB0BCD4);
+        sub.setText("Search Fire TV Appstore for \"" + query + "\"");
+        sub.setDuplicateParentStateEnabled(true);
+        sub.setTextColor(INK_SECONDARY);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+        subLp.topMargin = Ui.dp(3);
+        metaCol.addView(sub, subLp);
+
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        colLp.rightMargin = Ui.dp(12);
+        row.addView(metaCol, colLp);
+
+        TextView actionBadge = new TextView(c);
+        actionBadge.setText("Open");
+        actionBadge.setDuplicateParentStateEnabled(true);
+        actionBadge.setTextColor(0xFFFFFFFF);
+        actionBadge.setBackground(pillDrawable(0xFF0066E5, 0xFF0A84FF));
+        actionBadge.setTextSize(11f);
+        actionBadge.setTypeface(Ui.font(750));
+        actionBadge.setIncludeFontPadding(false);
+        actionBadge.setGravity(Gravity.CENTER);
+        actionBadge.setSingleLine(true);
+        actionBadge.setMinWidth(Ui.dp(56));
+        actionBadge.setPadding(Ui.dp(12), Ui.dp(7), Ui.dp(12), Ui.dp(7));
+        row.addView(actionBadge, new LinearLayout.LayoutParams(-2, -2));
+
+        row.setOnClickListener(v -> {
+            Intent intent = AppCatalog.amazonSearchIntent(query);
+            if (intent == null || intent.resolveActivity(c.getPackageManager()) == null) {
+                intent = AppCatalog.amazonSearchIntent(c, query);
+            }
+            if (intent == null) {
+                status("Amazon Appstore is unavailable");
+                return;
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                c.startActivity(intent);
+            } catch (Exception ex) {
+                status("Could not open Amazon Appstore");
+            }
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = Ui.dp(4);
+        lp.bottomMargin = Ui.dp(10);
+        row.setLayoutParams(lp);
+        return row;
     }
 
     // ---- Curated Catalog tabs --------------------------------------------------------------
@@ -1119,24 +1293,35 @@ final class AppStoreOverlay extends FrameLayout {
         iconView.setVisibility(GONE);
         placeholder.setVisibility(VISIBLE);
 
-        iconWorker.execute(() -> {
-            Bitmap bmp = null;
-            try {
-                bmp = AppCatalog.fetchIcon(url);
-            } catch (Exception ignored) {}
-            final Bitmap finalBmp = bmp;
-            if (finalBmp != null && !finalBmp.isRecycled()) {
-                iconCache.put(url, finalBmp);
-            }
-            ui.post(() -> {
-                if (released || finalBmp == null || finalBmp.isRecycled()) return;
-                if (url.equals(iconView.getTag())) {
-                    iconView.setImageBitmap(finalBmp);
-                    iconView.setVisibility(VISIBLE);
-                    placeholder.setVisibility(GONE);
+        try {
+            iconWorker.execute(() -> {
+                if (released) return;
+                Bitmap cachedNow = iconCache.get(url);
+                Bitmap bmp = (cachedNow != null && !cachedNow.isRecycled()) ? cachedNow : null;
+                if (bmp == null) {
+                    try {
+                        bmp = AppCatalog.fetchIcon(url);
+                    } catch (Exception ignored) {}
+                    if (bmp != null && !bmp.isRecycled()) {
+                        if (released) {
+                            bmp.recycle();
+                            return;
+                        }
+                        iconCache.put(url, bmp);
+                    }
                 }
+                final Bitmap finalBmp = bmp;
+                ui.post(() -> {
+                    if (released || finalBmp == null || finalBmp.isRecycled()) return;
+                    if (url.equals(iconView.getTag())) {
+                        iconView.setImageBitmap(finalBmp);
+                        iconView.setVisibility(VISIBLE);
+                        placeholder.setVisibility(GONE);
+                    }
+                });
             });
-        });
+        } catch (Exception ignored) {
+        }
     }
 
     // ---- From Phone / Mac (LAN QR drop) tab ------------------------------------------------

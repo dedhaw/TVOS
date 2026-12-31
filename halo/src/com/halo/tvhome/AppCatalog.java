@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Build;
 
 import org.json.JSONArray;
@@ -29,7 +30,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,6 +46,8 @@ final class AppCatalog {
     static final String SRC_APTOIDE = "Aptoide";
     static final String SRC_FDROID = "F-Droid";
     static final String SRC_GITHUB = "GitHub";
+    static final String SRC_AMAZON = "Amazon";
+    static final String AMAZON_PKG = "com.amazon.venezia";
 
     static final int CAT_FEATURED = 0;
     static final int CAT_MEDIA = 1;
@@ -53,12 +58,44 @@ final class AppCatalog {
     static final int RES_FDROID = 2;
     static final int RES_STREMIO = 3;
 
-    private static final int TIMEOUT_CONNECT_MS = 6_000;
-    private static final int TIMEOUT_READ_MS = 7_000;
+    private static final int TIMEOUT_CONNECT_MS = 4_000;
+    private static final int TIMEOUT_READ_MS = 5_000;
     private static final int MAX_JSON_BYTES = 2 * 1024 * 1024;
     private static final int MAX_ICON_BYTES = 2 * 1024 * 1024;
     private static final int MAX_ICON_DIM = 160;
+    private static final int SEARCH_CACHE_MAX = 16;
+    private static final long SEARCH_CACHE_TTL_NS = TimeUnit.MINUTES.toNanos(5);
     private static final String USER_AGENT = "HaloHome";
+
+    private static final ExecutorService SEARCH_POOL = Executors.newFixedThreadPool(
+            4, new ThreadFactory() {
+                private final AtomicInteger nextId = new AtomicInteger(1);
+
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "AppCatalog-Search-" + nextId.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+
+    private static final class SearchCacheEntry {
+        final List<Item> items;
+        final long createdNs;
+
+        SearchCacheEntry(List<Item> items, long createdNs) {
+            this.items = items;
+            this.createdNs = createdNs;
+        }
+    }
+
+    private static final Map<String, SearchCacheEntry> SEARCH_CACHE =
+            new LinkedHashMap<String, SearchCacheEntry>(SEARCH_CACHE_MAX + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, SearchCacheEntry> eldest) {
+                    return size() > SEARCH_CACHE_MAX;
+                }
+            };
 
     private static final Pattern STREMIO_APK_PATTERN = Pattern.compile(
             "https?://[^\"'\\s<>]+stremio[^\"'\\s<>]*\\.apk", Pattern.CASE_INSENSITIVE);
@@ -223,47 +260,65 @@ final class AppCatalog {
                 || SRC_APTOIDE.equalsIgnoreCase(filter);
         boolean wantFdroid = all || SRC_FDROID.equalsIgnoreCase(filter);
         boolean wantGithub = all || SRC_GITHUB.equalsIgnoreCase(filter);
-
-        ExecutorService pool = Executors.newFixedThreadPool(4);
-        try {
-            Future<List<Item>> fCurated = wantCurated ? pool.submit(new Callable<List<Item>>() {
-                @Override public List<Item> call() { return searchCurated(q); }
-            }) : null;
-            Future<List<Item>> fAptoide = wantAptoide ? pool.submit(new Callable<List<Item>>() {
-                @Override public List<Item> call() { return searchAptoide(q); }
-            }) : null;
-            Future<List<Item>> fFdroid = wantFdroid ? pool.submit(new Callable<List<Item>>() {
-                @Override public List<Item> call() { return searchFdroid(q); }
-            }) : null;
-            Future<List<Item>> fGithub = wantGithub ? pool.submit(new Callable<List<Item>>() {
-                @Override public List<Item> call() { return searchGithub(q); }
-            }) : null;
-
-            List<Item> curatedList = await(fCurated);
-            List<Item> aptoideCombined = await(fAptoide);
-            List<Item> fdroidList = await(fFdroid);
-            List<Item> githubList = await(fGithub);
-
-            List<Item> aptoideTvList = new ArrayList<>();
-            List<Item> aptoideRegularList = new ArrayList<>();
-            for (Item it : aptoideCombined) {
-                if (SRC_APTOIDE_TV.equals(it.source)) aptoideTvList.add(it);
-                else aptoideRegularList.add(it);
-            }
-
-            // Merge in strict priority order: Curated -> Aptoide TV -> F-Droid -> Aptoide -> GitHub.
-            List<Item> out = new ArrayList<>();
-            Set<String> seenPkg = new HashSet<>();
-            Set<String> seenId = new HashSet<>();
-            appendUnique(out, curatedList, seenPkg, seenId);
-            appendUnique(out, aptoideTvList, seenPkg, seenId);
-            appendUnique(out, fdroidList, seenPkg, seenId);
-            appendUnique(out, aptoideRegularList, seenPkg, seenId);
-            appendUnique(out, githubList, seenPkg, seenId);
-            return out;
-        } finally {
-            pool.shutdownNow();
+        if (!wantCurated && !wantAptoide && !wantFdroid && !wantGithub) {
+            return new ArrayList<>();
         }
+
+        String cacheKey = (all ? "" : filter.toLowerCase(Locale.US))
+                + "\0" + q.toLowerCase(Locale.US);
+        long now = System.nanoTime();
+        synchronized (SEARCH_CACHE) {
+            SearchCacheEntry cached = SEARCH_CACHE.get(cacheKey);
+            if (cached != null) {
+                if ((now - cached.createdNs) < SEARCH_CACHE_TTL_NS) {
+                    return new ArrayList<>(cached.items);
+                }
+                SEARCH_CACHE.remove(cacheKey);
+            }
+        }
+
+        Future<List<Item>> fCurated = wantCurated ? SEARCH_POOL.submit(new Callable<List<Item>>() {
+            @Override public List<Item> call() { return searchCurated(q); }
+        }) : null;
+        Future<List<Item>> fAptoide = wantAptoide ? SEARCH_POOL.submit(new Callable<List<Item>>() {
+            @Override public List<Item> call() { return searchAptoide(q); }
+        }) : null;
+        Future<List<Item>> fFdroid = wantFdroid ? SEARCH_POOL.submit(new Callable<List<Item>>() {
+            @Override public List<Item> call() { return searchFdroid(q); }
+        }) : null;
+        Future<List<Item>> fGithub = wantGithub ? SEARCH_POOL.submit(new Callable<List<Item>>() {
+            @Override public List<Item> call() { return searchGithub(q); }
+        }) : null;
+
+        List<Item> curatedList = await(fCurated);
+        List<Item> aptoideCombined = await(fAptoide);
+        List<Item> fdroidList = await(fFdroid);
+        List<Item> githubList = await(fGithub);
+
+        List<Item> aptoideTvList = new ArrayList<>();
+        List<Item> aptoideRegularList = new ArrayList<>();
+        for (Item it : aptoideCombined) {
+            if (SRC_APTOIDE_TV.equals(it.source)) aptoideTvList.add(it);
+            else aptoideRegularList.add(it);
+        }
+
+        // Merge in strict priority order: Curated -> Aptoide TV -> F-Droid -> Aptoide -> GitHub.
+        List<Item> out = new ArrayList<>();
+        Set<String> seenPkg = new HashSet<>();
+        Set<String> seenId = new HashSet<>();
+        appendUnique(out, curatedList, seenPkg, seenId);
+        appendUnique(out, aptoideTvList, seenPkg, seenId);
+        appendUnique(out, fdroidList, seenPkg, seenId);
+        appendUnique(out, aptoideRegularList, seenPkg, seenId);
+        appendUnique(out, githubList, seenPkg, seenId);
+
+        if (!out.isEmpty()) {
+            synchronized (SEARCH_CACHE) {
+                SEARCH_CACHE.put(cacheKey, new SearchCacheEntry(
+                        Collections.unmodifiableList(new ArrayList<>(out)), System.nanoTime()));
+            }
+        }
+        return out;
     }
 
     private static List<Item> await(Future<List<Item>> f) {
@@ -634,6 +689,39 @@ final class AppCatalog {
         Intent leanback = pm.getLeanbackLaunchIntentForPackage(pkg);
         if (leanback != null) return leanback;
         return pm.getLaunchIntentForPackage(pkg);
+    }
+
+    static boolean hasAmazonAppstore(Context c) {
+        return isInstalled(c, AMAZON_PKG);
+    }
+
+    static Intent amazonSearchIntent(String query) {
+        String q = query == null ? "" : query.trim();
+        Uri uri = q.isEmpty()
+                ? Uri.parse("amzn://apps/android")
+                : Uri.parse("amzn://apps/android?s=" + Uri.encode(q));
+        return new Intent(Intent.ACTION_VIEW, uri)
+                .setPackage(AMAZON_PKG)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    static Intent amazonSearchIntent(Context c, String query) {
+        Intent intent = amazonSearchIntent(query);
+        if (c != null) {
+            PackageManager pm = c.getPackageManager();
+            if (intent.resolveActivity(pm) != null) return intent;
+            Intent fallback = launchIntent(c, AMAZON_PKG);
+            if (fallback != null) return fallback;
+        }
+        return intent;
+    }
+
+    static Intent amazonPackageIntent(String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return null;
+        return new Intent(Intent.ACTION_VIEW,
+                Uri.parse("amzn://apps/android?p=" + Uri.encode(pkg.trim())))
+                .setPackage(AMAZON_PKG)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     /** Downloads and decodes an icon URL bounded to <= 160x160; returns null on failure. */

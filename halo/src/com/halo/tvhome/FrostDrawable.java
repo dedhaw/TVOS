@@ -94,12 +94,26 @@ final class FrostDrawable extends Drawable implements Choreographer.FrameCallbac
         if (w <= 0 || h <= 0) return 0L;
         long hash = 0x9E3779B97F4A7C15L ^ (w * 0x100000001B3L) ^ (h * 0x9E3779B1L);
         final int nx = Math.min(16, w), ny = Math.min(16, h);
+        final int[] pxs = new int[nx];
+        int minPx = w - 1, maxPx = 0;
+        for (int x = 0; x < nx; x++) {
+            int px = Math.max(0, Math.min(w - 1, (int) ((x + 0.5f) * w / nx)));
+            pxs[x] = px;
+            if (px < minPx) minPx = px;
+            if (px > maxPx) maxPx = px;
+        }
+        final int spanW = maxPx - minPx + 1;
+        final int[] rowBuf = new int[spanW];
+        int prevPy = -1;
         try {
             for (int y = 0; y < ny; y++) {
-                int py = (int) ((y + 0.5f) * h / ny);
+                int py = Math.max(0, Math.min(h - 1, (int) ((y + 0.5f) * h / ny)));
+                if (py != prevPy) {
+                    b.getPixels(rowBuf, 0, spanW, minPx, py, spanW, 1);
+                    prevPy = py;
+                }
                 for (int x = 0; x < nx; x++) {
-                    int px = (int) ((x + 0.5f) * w / nx);
-                    hash = (hash ^ (b.getPixel(px, py) & 0xFFFFFFFFL)) * 0x100000001B3L;
+                    hash = (hash ^ (rowBuf[pxs[x] - minPx] & 0xFFFFFFFFL)) * 0x100000001B3L;
                 }
             }
         } catch (RuntimeException ignored) {
