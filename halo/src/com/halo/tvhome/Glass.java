@@ -216,32 +216,73 @@ final class Glass {
     }
 
     /**
-     * Average colour of a {@link FrostDock} at the given screen rect, including the dock tint.
-     * Reads a sparse grid of pixels; call when the frost or layout changes, never while drawing.
+     * Samples every {@code (pxs[x], pys[y])} coordinate from {@code bmp} via row-by-row bulk
+     * {@link Bitmap#getPixels} reads and stores the summed R, G, B channels into {@code rgbSum[0..2]}.
      */
-    static int barColor(Bitmap frost, int left, int top, int width, int height) {
-        final int cols = 16, rows = 4;
+    private static void sampleGridRgbSum(Bitmap bmp, int[] pxs, int[] pys, int[] rgbSum) {
+        final int cols = pxs.length;
+        final int rows = pys.length;
+        final int bw = bmp.getWidth();
+        final int bh = bmp.getHeight();
+        int minPx = bw - 1, maxPx = 0;
+        for (int x = 0; x < cols; x++) {
+            int px = Math.max(0, Math.min(bw - 1, pxs[x]));
+            pxs[x] = px;
+            if (px < minPx) minPx = px;
+            if (px > maxPx) maxPx = px;
+        }
+        final int spanW = maxPx - minPx + 1;
+        final int[] rowBuf = new int[spanW];
         int r = 0, g = 0, b = 0;
+        int prevPy = -1;
         for (int y = 0; y < rows; y++) {
-            int py = top + height * (2 * y + 1) / (2 * rows);
-            py = Math.max(0, Math.min(frost.getHeight() - 1, py));
+            int py = Math.max(0, Math.min(bh - 1, pys[y]));
+            if (py != prevPy) {
+                bmp.getPixels(rowBuf, 0, spanW, minPx, py, spanW, 1);
+                prevPy = py;
+            }
             for (int x = 0; x < cols; x++) {
-                int px = left + width * (2 * x + 1) / (2 * cols);
-                int c = frost.getPixel(Math.max(0, Math.min(frost.getWidth() - 1, px)), py);
+                int c = rowBuf[pxs[x] - minPx];
                 r += Color.red(c);
                 g += Color.green(c);
                 b += Color.blue(c);
             }
         }
+        rgbSum[0] = r;
+        rgbSum[1] = g;
+        rgbSum[2] = b;
+    }
+
+    /**
+     * Average colour of a {@link FrostDock} at the given screen rect, including the dock tint.
+     * Reads a sparse grid of pixels; call when the frost or layout changes, never while drawing.
+     */
+    static int barColor(Bitmap frost, int left, int top, int width, int height) {
+        if (frost == null || frost.isRecycled()) return 0xFF000000;
+        final int fw = frost.getWidth(), fh = frost.getHeight();
+        if (fw <= 0 || fh <= 0) return 0xFF000000;
+        final int cols = 16, rows = 4;
+        final int[] pxs = new int[cols];
+        final int[] pys = new int[rows];
+        for (int x = 0; x < cols; x++) {
+            int px = left + width * (2 * x + 1) / (2 * cols);
+            pxs[x] = Math.max(0, Math.min(fw - 1, px));
+        }
+        for (int y = 0; y < rows; y++) {
+            int py = top + height * (2 * y + 1) / (2 * rows);
+            pys[y] = Math.max(0, Math.min(fh - 1, py));
+        }
+        final int[] rgb = new int[3];
+        sampleGridRgbSum(frost, pxs, pys, rgb);
         int n = cols * rows;
         int cl = GlassConfig.clarity();
         int tint = GlassConfig.lighterMode()
                 ? GlassConfig.dockTintLighter(cl) : GlassConfig.dockTint(cl);
         float a = Color.alpha(tint) / 255f;
         return Color.rgb(
-                Math.round(r / (float) n * (1f - a) + Color.red(tint) * a),
-                Math.round(g / (float) n * (1f - a) + Color.green(tint) * a),
-                Math.round(b / (float) n * (1f - a) + Color.blue(tint) * a));
+                Math.round(rgb[0] / (float) n * (1f - a) + Color.red(tint) * a),
+                Math.round(rgb[1] / (float) n * (1f - a) + Color.green(tint) * a),
+                Math.round(rgb[2] / (float) n * (1f - a) + Color.blue(tint) * a));
     }
 
     /**
@@ -257,21 +298,20 @@ final class Glass {
         int sw = snap.getWidth(), sh = snap.getHeight();
         if (sw <= 0 || sh <= 0) return 0xFF161A24;
         final int cols = 8, rows = 8;
-        int r = 0, g = 0, b = 0;
+        final int[] pxs = new int[cols];
+        final int[] pys = new int[rows];
+        for (int x = 0; x < cols; x++) {
+            float sx = screenLeft + width * (2f * x + 1f) / (2f * cols);
+            pxs[x] = Math.max(0, Math.min(sw - 1, Math.round(sx * sw / screenW)));
+        }
         for (int y = 0; y < rows; y++) {
             float sy = screenTop + height * (2f * y + 1f) / (2f * rows);
-            int py = Math.max(0, Math.min(sh - 1, Math.round(sy * sh / screenH)));
-            for (int x = 0; x < cols; x++) {
-                float sx = screenLeft + width * (2f * x + 1f) / (2f * cols);
-                int px = Math.max(0, Math.min(sw - 1, Math.round(sx * sw / screenW)));
-                int c = snap.getPixel(px, py);
-                r += Color.red(c);
-                g += Color.green(c);
-                b += Color.blue(c);
-            }
+            pys[y] = Math.max(0, Math.min(sh - 1, Math.round(sy * sh / screenH)));
         }
+        final int[] rgb = new int[3];
+        sampleGridRgbSum(snap, pxs, pys, rgb);
         int n = cols * rows;
-        return Color.rgb(r / n, g / n, b / n);
+        return Color.rgb(rgb[0] / n, rgb[1] / n, rgb[2] / n);
     }
 
     /** Relative perceptual luminance in [0, 1] for an RGB color. */

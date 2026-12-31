@@ -5,6 +5,7 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.SystemClock;
 
 /**
@@ -25,8 +26,10 @@ final class Filter {
     /** Wakes the filter now and every 15 minutes, including after our own process was killed. */
     static void watch(Context c) {
         wake(c);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         PendingIntent check = PendingIntent.getBroadcast(c, 0,
-                new Intent(CHECK).setClass(c, BootReceiver.class), PendingIntent.FLAG_UPDATE_CURRENT);
+                new Intent(CHECK).setClass(c, BootReceiver.class), flags);
         AlarmManager alarms = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (alarms != null) {
             alarms.setInexactRepeating(AlarmManager.ELAPSED_REALTIME,

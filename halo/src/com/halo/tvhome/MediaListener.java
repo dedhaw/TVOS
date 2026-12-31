@@ -9,7 +9,7 @@ import android.service.notification.NotificationListenerService;
  * Do Not Disturb, which notification listeners are allowed to do.
  */
 public class MediaListener extends NotificationListenerService {
-    private static MediaListener connected;
+    private static volatile MediaListener connected;
 
     @Override
     public void onListenerConnected() {
@@ -22,14 +22,20 @@ public class MediaListener extends NotificationListenerService {
     }
 
     static boolean dndOn(Context c) {
-        return c.getSystemService(NotificationManager.class).getCurrentInterruptionFilter()
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        return nm != null && nm.getCurrentInterruptionFilter()
                 > NotificationManager.INTERRUPTION_FILTER_ALL;
     }
 
-    /** @return false when the listener is not connected, so DND could not be changed. */
+    /** @return false when the listener is not connected or permission was revoked, so DND could not be changed. */
     static boolean setDnd(Context c, boolean on) {
-        if (connected == null) return false;
-        connected.requestInterruptionFilter(on ? INTERRUPTION_FILTER_PRIORITY : INTERRUPTION_FILTER_ALL);
-        return true;
+        MediaListener listener = connected;
+        if (listener == null) return false;
+        try {
+            listener.requestInterruptionFilter(on ? INTERRUPTION_FILTER_PRIORITY : INTERRUPTION_FILTER_ALL);
+            return true;
+        } catch (SecurityException e) {
+            return false;
+        }
     }
 }
